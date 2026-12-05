@@ -1,0 +1,686 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#080d1a">
+<title>VECTOR SQUADRON</title>
+<style>
+  :root { color-scheme: dark; font-family: system-ui, sans-serif; background: #080d1a; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; display: grid; place-items: center; min-height: 100vh; min-height: 100dvh;
+    background: radial-gradient(ellipse at 50% 28%, #172940, #080d1a 70%);
+    overscroll-behavior: none;
+  }
+  main {
+    position: relative; width: min(100vw, 56.25vh, 540px); width: min(100vw, 56.25dvh, 540px);
+    aspect-ratio: 9 / 16; overflow: hidden; touch-action: none; user-select: none;
+    container-type: inline-size; box-shadow: 0 0 0 1px #3a516b, 0 24px 88px #01030aad;
+  }
+  canvas { display: block; width: 100%; height: 100%; touch-action: none; }
+  header {
+    position: absolute; inset: 0 0 auto; display: flex; justify-content: space-between;
+    padding: max(3.7cqw, env(safe-area-inset-top)) 5.3cqw 2.7cqw;
+    background: linear-gradient(#080d1af7, #080d1aba, transparent); pointer-events: none;
+    font-family: ui-monospace, monospace;
+  }
+  header div { display: grid; gap: .4cqw; }
+  header div:last-child { text-align: right; }
+  header span { font-size: 2.55cqw; color: #addae8; letter-spacing: .18em; }
+  header strong { font-size: 5.3cqw; line-height: 1; color: #f3fcff; font-variant-numeric: tabular-nums; }
+  #control {
+    position: absolute; bottom: max(1.35cqw, env(safe-area-inset-bottom)); left: 0; right: 0;
+    text-align: center; color: #aacbdc; font-size: 2.6cqw; pointer-events: none;
+  }
+  #control b { color: #7dfbe5; font: 700 2.5cqw ui-monospace, monospace; margin-right: 1.8cqw; }
+  #control[data-dragging] b { color: #ffd592; }
+  #overlay {
+    position: absolute; inset: 0; display: grid; place-items: center;
+    background: #070c19aa; text-align: center; color: #f1fbff;
+  }
+  #overlay[hidden] { display: none; }
+  #overlay[data-mode="clear"] { pointer-events: none; background: #0817244a; }
+  .panel {
+    width: 86%; padding: 7cqw 4cqw; border: 1px solid #5d92a6;
+    background: linear-gradient(135deg, #142b42f5, #0a1425f5);
+    box-shadow: inset 0 3px #7dfbe5, 0 14px 48px #0007;
+  }
+  #overlay[data-mode="over"] .panel { box-shadow: inset 0 3px #ff7e92, 0 14px 48px #0007; }
+  h1 { margin: 0; font-size: 8.15cqw; font-weight: 900; letter-spacing: -.04em; line-height: .98; }
+  p { margin: 4cqw 0 0; color: #c6deea; font-size: 3.4cqw; line-height: 1.7; }
+  button {
+    margin-top: 5cqw; min-width: 49%; min-height: 44px; padding: 2.8cqw 4cqw;
+    background: #7dfbe5; color: #071826; border: 0; border-radius: 2px;
+    font: 800 3.4cqw system-ui, sans-serif; cursor: pointer; touch-action: manipulation;
+  }
+  button:focus-visible { outline: 2px solid white; outline-offset: 4px; }
+</style>
+</head>
+<body>
+<main aria-label="VECTOR SQUADRON">
+  <canvas aria-label="シューティングゲームのプレイ画面"></canvas>
+  <header><div><span>STAGE</span><strong id="stage">01</strong></div>
+    <div><span>SCORE</span><strong id="score">000000</strong></div></header>
+  <div id="control" hidden><b id="ship-mode">FIRE</b>ドラッグで移動 · 離すと連射</div>
+  <section id="overlay" data-mode="ready" aria-labelledby="message">
+    <div class="panel">
+      <h1 id="message" role="status">VECTOR SQUADRON</h1>
+      <p id="detail">ドラッグで左右に移動<br>指を離して自動連射</p>
+      <button id="action" type="button" hidden>タップでスタート</button>
+    <p id="fallback">プレイするには、JavaScriptを実行できるブラウザで開いてください。</p>
+    </div>
+  </section>
+</main>
+<script>
+'use strict';
+
+const CONFIG = {
+  width: 450,
+  height: 800,
+  playerY: 728,
+  shipRadius: 16,
+  enemyRadius: 16,
+  hitScale: 0.7,
+  dragSensitivity: 1,
+  shotInterval: 0.12,
+  shotSpeed: 950,
+  maxShots: 8,
+  columns: 6,
+  rows: [
+    { health: 2, score: 300, color: '#ffb36e' },
+    { health: 1, score: 200, color: '#db91ff' },
+    { health: 1, score: 100, color: '#5aefcf' }
+  ],
+  slotGapX: 54,
+  slotGapY: 44,
+  formationY: 147,
+  sway: 39,
+  swayRate: 1.15,
+  entrySpacing: 0.15,
+  entryDuration: 2.2,
+  diveInterval: 2.7,
+  minDiveInterval: 0.95,
+  diveDuration: 1.82,
+  returnDuration: 0.9,
+  enemyShotSpeed: 310,
+  speedStep: 0.075,
+  clearDuration: 1.5
+};
+
+const W = CONFIG.width;
+const H = CONFIG.height;
+const canvas = document.querySelector('canvas');
+const ctx = canvas.getContext('2d', { alpha: false });
+const stageLabel = document.querySelector('#stage');
+const scoreLabel = document.querySelector('#score');
+const control = document.querySelector('#control');
+const shipMode = document.querySelector('#ship-mode');
+const overlay = document.querySelector('#overlay');
+const message = document.querySelector('#message');
+const detail = document.querySelector('#detail');
+const action = document.querySelector('#action');
+
+const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
+const mix = (from, to, t) => from + (to - from) * t;
+const point = (x, y) => ({ x, y });
+const TAU = Math.PI * 2;
+const random = (min, max) => mix(min, max, Math.random());
+
+const stars = Array.from({ length: 96 }, () => ({
+  x: random(0, W), y: random(0, H), depth: random(0.2, 1)
+}));
+const ship = { x: W / 2, y: CONFIG.playerY };
+let mode = 'ready';
+let stage = 1;
+let score = 0;
+let stageTime = 0;
+let diveTimer = 0;
+let clearTimer = 0;
+let shotTimer = 0;
+let spaceTime = 0;
+let muzzle = 0;
+let flash = 0;
+let shake = 0;
+let enemies = [];
+let shots = [];
+let enemyShots = [];
+let particles = [];
+let pointer = null;
+let lastPointerX = 0;
+let audio;
+
+function resize() {
+  const box = canvas.getBoundingClientRect();
+  const dpr = Math.min(devicePixelRatio || 1, 3);
+  canvas.width = Math.max(1, Math.round(box.width * dpr));
+  canvas.height = Math.max(1, Math.round(box.height * dpr));
+  ctx.setTransform(canvas.width / W, 0, 0, canvas.height / H, 0, 0);
+}
+if (typeof ResizeObserver === 'function') {
+  new ResizeObserver(resize).observe(canvas);
+} else {
+  window.addEventListener('resize', resize);
+}
+resize();
+
+function unlockAudio() {
+  const Audio = window.AudioContext || window.webkitAudioContext;
+  if (!Audio) return;
+  try {
+    if (!audio) audio = new Audio();
+    if (audio.state === 'suspended') audio.resume().catch(() => {});
+  } catch {
+    // Audio permissions must never prevent play.
+    audio = undefined;
+  }
+}
+
+function sound(from, to, duration, volume, type = 'triangle', delay = 0) {
+  if (!audio || audio.state !== 'running') return;
+  const t = audio.currentTime + delay;
+  const osc = audio.createOscillator();
+  const gain = audio.createGain();
+  osc.type = type;
+  osc.frequency.setValueAtTime(from, t);
+  osc.frequency.exponentialRampToValueAtTime(to, t + duration);
+  gain.gain.setValueAtTime(volume, t);
+  gain.gain.exponentialRampToValueAtTime(0.001, t + duration);
+  osc.connect(gain).connect(audio.destination);
+  osc.start(t);
+  osc.stop(t + duration);
+}
+
+function showMode(next) {
+  mode = next;
+  overlay.dataset.mode = next;
+  overlay.hidden = next === 'playing';
+  action.hidden = next === 'clear';
+  control.hidden = next === 'ready';
+  if (next === 'clear') {
+    message.textContent = 'STAGE CLEAR';
+    detail.textContent = '次の編隊が接近中';
+  }
+  if (next === 'over') {
+    message.textContent = 'GAME OVER';
+    detail.textContent = `SCORE  ${score.toLocaleString('ja-JP')}`;
+    action.textContent = 'タップでリトライ';
+  }
+}
+
+function updateHud() {
+  stageLabel.textContent = String(stage).padStart(2, '0');
+  scoreLabel.textContent = String(score).padStart(6, '0');
+}
+
+function updateControl() {
+  control.toggleAttribute('data-dragging', pointer !== null);
+  shipMode.textContent = pointer === null ? 'FIRE' : 'MOVE';
+}
+
+function beginStage() {
+  stageTime = 0;
+  shotTimer = 0;
+  diveTimer = diveInterval();
+  shots = [];
+  enemyShots = [];
+  enemies = CONFIG.rows.flatMap((role, row) =>
+    Array.from({ length: CONFIG.columns }, (_, column) => {
+      const side = column < CONFIG.columns / 2 ? -1 : 1;
+      const columnsOnSide = side < 0 ? Math.ceil(CONFIG.columns / 2) : Math.floor(CONFIG.columns / 2);
+      const order = side < 0 ? column : CONFIG.columns - 1 - column;
+      const delay = (row * columnsOnSide + order) * CONFIG.entrySpacing;
+      return { row, column, role, side, delay, health: role.health, angle: 0,
+        x: side < 0 ? -34 : W + 34, y: 86, state: 'waiting', hit: 0 };
+    })
+  );
+  showMode('playing');
+  updateHud();
+}
+
+function startGame() {
+  if (mode !== 'ready' && mode !== 'over') return;
+  unlockAudio();
+  stage = 1;
+  score = 0;
+  ship.x = W / 2;
+  particles = [];
+  muzzle = flash = shake = 0;
+  pointer = null;
+  updateControl();
+  beginStage();
+  fireNow();
+}
+
+function lose() {
+  burst(ship.x, ship.y, '#7dfbe5', 34);
+  flash = 0.24;
+  shake = 12;
+  sound(145, 34, 0.48, 0.15, 'sawtooth');
+  showMode('over');
+}
+
+function clearStage() {
+  clearTimer = CONFIG.clearDuration;
+  enemyShots = [];
+  shots = [];
+  showMode('clear');
+  [440, 554, 659, 880].forEach((note, i) => sound(note, note, 0.22, 0.05, 'sine', i * 0.1));
+}
+
+function fireNow() {
+  if (mode !== 'playing' || pointer !== null || shots.length >= CONFIG.maxShots) return;
+  shots.push({ x: ship.x, y: ship.y - 19 });
+  shotTimer = CONFIG.shotInterval;
+  muzzle = 0.065;
+  sound(630, 280, 0.055, 0.023);
+}
+
+function endPointer(event) {
+  if (pointer === null || (event && event.pointerId !== pointer)) return;
+  const id = pointer;
+  pointer = null;
+  if (canvas.hasPointerCapture(id)) canvas.releasePointerCapture(id);
+  updateControl();
+  fireNow();
+}
+
+canvas.addEventListener('pointerdown', event => {
+  if (mode !== 'playing' || pointer !== null || event.button !== 0) return;
+  unlockAudio();
+  pointer = event.pointerId;
+  lastPointerX = event.clientX;
+  canvas.setPointerCapture(pointer);
+  updateControl();
+});
+canvas.addEventListener('pointermove', event => {
+  if (event.pointerId !== pointer) return;
+  const delta = (event.clientX - lastPointerX) * W / canvas.getBoundingClientRect().width;
+  lastPointerX = event.clientX;
+  ship.x = clamp(ship.x + delta * CONFIG.dragSensitivity, 20, W - 20);
+});
+for (const name of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+  canvas.addEventListener(name, endPointer);
+}
+window.addEventListener('blur', () => endPointer());
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) endPointer();
+});
+canvas.addEventListener('contextmenu', event => event.preventDefault());
+action.addEventListener('click', startGame);
+overlay.addEventListener('click', () => {
+  if (mode === 'ready' || mode === 'over') startGame();
+});
+document.querySelector('#fallback').hidden = true;
+action.hidden = false;
+
+function cubic(a, b, c, d, t) {
+  const u = 1 - t;
+  return {
+    x: u ** 3 * a.x + 3 * u * u * t * b.x + 3 * u * t * t * c.x + t ** 3 * d.x,
+    y: u ** 3 * a.y + 3 * u * u * t * b.y + 3 * u * t * t * c.y + t ** 3 * d.y,
+    dx: 3 * (u * u * (b.x - a.x) + 2 * u * t * (c.x - b.x) + t * t * (d.x - c.x)),
+    dy: 3 * (u * u * (b.y - a.y) + 2 * u * t * (c.y - b.y) + t * t * (d.y - c.y))
+  };
+}
+
+function follow(enemy, p, dt, facing = 0) {
+  const targetAngle = Math.atan2(-p.dx, p.dy);
+  const toFront = Math.atan2(Math.sin(-targetAngle), Math.cos(targetAngle));
+  const target = targetAngle + toFront * facing;
+  const delta = Math.atan2(Math.sin(target - enemy.angle), Math.cos(target - enemy.angle));
+  enemy.angle += delta * (1 - Math.exp(-26 * dt));
+  enemy.x = p.x;
+  enemy.y = p.y;
+}
+
+const difficulty = () => 1 + Math.min(stage - 1, 20) * CONFIG.speedStep;
+function diveInterval() {
+  return Math.max(CONFIG.minDiveInterval, CONFIG.diveInterval * difficulty() ** -1) * random(0.91, 1.09);
+}
+
+function slot(enemy) {
+  return point(W / 2 + (enemy.column - (CONFIG.columns - 1) / 2) * CONFIG.slotGapX
+    + Math.sin(stageTime * CONFIG.swayRate) * CONFIG.sway,
+  CONFIG.formationY + enemy.row * CONFIG.slotGapY);
+}
+
+function startEntry(enemy) {
+  const mirror = x => W / 2 + x * enemy.side;
+  const p = (x, y) => point(mirror(x), y + enemy.row * 12);
+  // Consecutive Béziers share a knot and a tangent for continuous flight.
+  const layouts = [
+    [p(263, 60), p(120, 60), p(-54, 375), p(98, 402), p(250, 429), p(230, 61)],
+    [p(253, 63), p(103, 48), p(-201, 112), p(-140, 304), p(-79, 496), p(173, 332)],
+    [p(141, -38), p(155, 133), p(32, 159), p(-84, 279), p(-200, 399), p(104, 470)]
+  ];
+  enemy.path = layouts[(stage - 1) % layouts.length];
+  enemy.age = 0;
+  enemy.state = 'entering';
+  enemy.x = enemy.path[0].x;
+  enemy.y = enemy.path[0].y;
+  enemy.angle = Math.atan2(enemy.path[0].x - enemy.path[1].x, enemy.path[1].y - enemy.path[0].y);
+}
+
+function startDive(enemy) {
+  const aimX = ship.x;
+  const wing = enemy.x < W / 2 ? -1 : 1;
+  enemy.path = [
+    point(enemy.x, enemy.y), point(clamp(enemy.x + wing * 123, 15, W - 15), enemy.y + 45),
+    point(clamp(aimX - wing * 145, -18, W + 18), H * 0.61), point(aimX, H + 38)
+  ];
+  enemy.shotTimes = Math.random() < 0.52 ? [0.38, 0.60] : [0.49];
+  enemy.nextShot = 0;
+  enemy.age = 0;
+  enemy.state = 'diving';
+}
+
+function enemyFire(enemy) {
+  const dx = ship.x - enemy.x;
+  const dy = ship.y - enemy.y;
+  const distance = Math.hypot(dx, dy) || 1;
+  const speed = CONFIG.enemyShotSpeed * difficulty();
+  enemyShots.push({ x: enemy.x, y: enemy.y, vx: dx * speed / distance, vy: dy * speed / distance });
+  sound(246, 174, 0.10, 0.026, 'sine');
+}
+
+function moveEnemy(enemy, dt) {
+  enemy.hit = Math.max(0, enemy.hit - dt);
+  if (enemy.state === 'waiting') {
+    if (stageTime >= enemy.delay) startEntry(enemy);
+    return;
+  }
+  enemy.age += dt * difficulty();
+  const target = slot(enemy);
+  if (enemy.state === 'formation') {
+    enemy.x = target.x;
+    enemy.y = target.y;
+    return;
+  }
+
+  let progress;
+  let position;
+  let facing = 0;
+  if (enemy.state === 'entering') {
+    progress = clamp(enemy.age / CONFIG.entryDuration, 0, 1);
+    const [a, b, c, d, e, f] = enemy.path;
+    position = progress < 0.5
+      ? cubic(a, b, c, d, progress * 2)
+      : cubic(d, e, f, target, progress * 2 - 1);
+    facing = clamp((progress - 0.82) / 0.18, 0, 1);
+  } else if (enemy.state === 'diving') {
+    progress = clamp(enemy.age / CONFIG.diveDuration, 0, 1);
+    position = cubic(...enemy.path, progress);
+    if (progress >= enemy.shotTimes[enemy.nextShot]) {
+      enemy.x = position.x;
+      enemy.y = position.y;
+      enemyFire(enemy);
+      enemy.nextShot++;
+    }
+    if (progress === 1) {
+      enemy.start = point(clamp(position.x, 22, W - 22), -28);
+      enemy.x = enemy.start.x;
+      enemy.y = enemy.start.y;
+      enemy.angle = 0;
+      enemy.age = 0;
+      enemy.state = 'returning';
+      return;
+    }
+  } else {
+    progress = clamp(enemy.age / CONFIG.returnDuration, 0, 1);
+    position = cubic(enemy.start, point(enemy.start.x, 45), point(target.x, target.y - 65), target, progress);
+    facing = clamp((progress - 0.84) / 0.16, 0, 1);
+  }
+
+  follow(enemy, position, dt, facing);
+  if (progress === 1) {
+    enemy.state = 'formation';
+    enemy.angle = 0;
+  }
+}
+
+function burst(x, y, color, count) {
+  for (let i = 0; i < count; i++) {
+    const direction = random(0, TAU);
+    const speed = random(32, 260);
+    const life = random(0.15, 0.51);
+    particles.push({ x, y, vx: Math.cos(direction) * speed, vy: Math.sin(direction) * speed,
+      life, maxLife: life, color, size: random(1.4, 4.4) });
+  }
+}
+
+function collide(a, b, radius) {
+  return (a.x - b.x) ** 2 + (a.y - b.y) ** 2 <= radius ** 2;
+}
+
+function simulate(dt) {
+  spaceTime += dt;
+  muzzle = Math.max(0, muzzle - dt);
+  flash = Math.max(0, flash - dt);
+  shake = Math.max(0, shake - 52 * dt);
+  for (const p of particles) {
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    p.life -= dt;
+  }
+  particles = particles.filter(p => p.life > 0);
+
+  if (mode === 'clear') {
+    clearTimer -= dt;
+    if (clearTimer <= 0) {
+      stage++;
+      beginStage();
+    }
+    return;
+  }
+  if (mode !== 'playing') return;
+  stageTime += dt;
+
+  for (const enemy of enemies) moveEnemy(enemy, dt);
+  const isEntering = enemies.some(enemy => enemy.state === 'waiting' || enemy.state === 'entering');
+  if (!isEntering) {
+    diveTimer -= dt;
+    if (diveTimer <= 0) {
+      const group = enemies.filter(enemy => enemy.state === 'formation');
+      const count = Math.min(group.length, Math.random() < Math.min(0.32 + stage * 0.055, 0.8) ? 2 : 1);
+      for (let i = 0; i < count; i++) {
+        startDive(group.splice(Math.floor(Math.random() * group.length), 1)[0]);
+      }
+      diveTimer = diveInterval();
+    }
+  }
+
+  shotTimer = Math.max(0, shotTimer - dt);
+  for (const shot of shots) {
+    shot.y -= CONFIG.shotSpeed * dt;
+    const enemy = enemies.find(e => e.health > 0 && e.state !== 'waiting'
+      && collide(shot, e, CONFIG.enemyRadius * CONFIG.hitScale + 2));
+    if (!enemy) continue;
+    shot.spent = true;
+    enemy.hit = 0.11;
+    enemy.health--;
+    if (enemy.health > 0) {
+      burst(enemy.x, enemy.y, '#fff4d7', 6);
+      sound(380, 245, 0.09, 0.05, 'square');
+    } else {
+      score += enemy.role.score;
+      updateHud();
+      burst(enemy.x, enemy.y, enemy.role.color, 21);
+      shake = Math.max(shake, 3.7);
+      sound(195, 52, 0.18, 0.074, 'triangle');
+    }
+  }
+  shots = shots.filter(shot => !shot.spent && shot.y > -18);
+  if (shotTimer <= 0) fireNow();
+  enemies = enemies.filter(enemy => enemy.health > 0);
+
+  for (const bullet of enemyShots) {
+    bullet.x += bullet.vx * dt;
+    bullet.y += bullet.vy * dt;
+  }
+  enemyShots = enemyShots.filter(bullet =>
+    bullet.x > -20 && bullet.x < W + 20 && bullet.y > -20 && bullet.y < H + 20);
+
+  const playerHitRadius = CONFIG.shipRadius * CONFIG.hitScale;
+  if (enemyShots.some(bullet => collide(ship, bullet, playerHitRadius + 4))
+    || enemies.some(enemy => enemy.state !== 'waiting'
+      && collide(ship, enemy, playerHitRadius + CONFIG.enemyRadius * CONFIG.hitScale))) {
+    lose();
+  } else if (enemies.length === 0) {
+    clearStage();
+  }
+}
+
+function polygon(points, fill, stroke) {
+  ctx.beginPath();
+  ctx.moveTo(...points[0]);
+  for (const p of points.slice(1)) ctx.lineTo(...p);
+  ctx.closePath();
+  if (fill) {
+    ctx.fillStyle = fill;
+    ctx.fill();
+  }
+  if (stroke) {
+    ctx.strokeStyle = stroke;
+    ctx.stroke();
+  }
+}
+
+function backdrop() {
+  const gradient = ctx.createLinearGradient(0, 0, 0, H);
+  gradient.addColorStop(0, '#0c1629');
+  gradient.addColorStop(0.57, '#12223c');
+  gradient.addColorStop(1, '#080e1e');
+  ctx.fillStyle = gradient;
+  ctx.fillRect(0, 0, W, H);
+
+  ctx.strokeStyle = '#25425c';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  for (const x of [16, 29, W - 29, W - 16]) {
+    ctx.moveTo(x, 90);
+    ctx.lineTo(x, 754);
+  }
+  for (let i = 0; i < 13; i++) {
+    const y = 94 + i * 51;
+    ctx.moveTo(16, y);
+    ctx.lineTo(i % 3 === 0 ? 37 : 24, y);
+    ctx.moveTo(W - 16, y);
+    ctx.lineTo(i % 3 === 0 ? W - 37 : W - 24, y);
+  }
+  ctx.stroke();
+
+  for (const star of stars) {
+    ctx.globalAlpha = 0.16 + star.depth * 0.43;
+    ctx.fillStyle = star.depth > 0.76 ? '#99eadc' : '#89a8c9';
+    ctx.fillRect(star.x, (star.y + spaceTime * star.depth * 78) % H,
+      star.depth * 2, star.depth * 5);
+  }
+  ctx.globalAlpha = 1;
+
+  const footer = ctx.createLinearGradient(0, H - 34, 0, H);
+  footer.addColorStop(0, '#060c1900');
+  footer.addColorStop(1, '#060c19');
+  ctx.fillStyle = footer;
+  ctx.fillRect(0, H - 34, W, 34);
+}
+
+function drawEnemy(enemy) {
+  if (enemy.state === 'waiting') return;
+  ctx.save();
+  ctx.translate(enemy.x, enemy.y);
+  ctx.rotate(enemy.angle);
+  const hue = enemy.hit > 0 ? '#ffffff' : enemy.role.color;
+  ctx.lineWidth = 1.25;
+  ctx.shadowColor = hue;
+  ctx.shadowBlur = 8;
+  polygon([[-17, -5], [-11, -12], [-5, -6], [0, -10], [5, -6], [11, -12],
+    [17, -5], [13, 5], [8, 4], [0, 15], [-8, 4], [-13, 5]], hue, null);
+  ctx.shadowBlur = 0;
+  polygon([[-9, -5], [9, -5], [0, 10]], '#152138', null);
+  polygon([[-3, -2], [0, -4], [3, -2], [0, 4]], '#f3feff', null);
+  if (enemy.health > 1) {
+    ctx.fillStyle = '#fff6bf';
+    ctx.fillRect(-7, -15, 5, 2);
+    ctx.fillRect(2, -15, 5, 2);
+  }
+  ctx.restore();
+}
+
+function drawShip() {
+  ctx.save();
+  ctx.translate(ship.x, ship.y);
+  const moving = pointer !== null;
+  const hue = moving ? '#ffd592' : '#7dfbe5';
+  const exhaust = moving ? 17 : 10;
+  polygon([[-5, 11], [5, 11], [0, 13 + exhaust + Math.sin(spaceTime * 54) * 3]], hue, null);
+  ctx.shadowColor = hue;
+  ctx.shadowBlur = 14;
+  ctx.lineWidth = 1.2;
+  polygon([[0, -18], [7, -5], [17, 12], [10, 10], [5, 13], [-5, 13], [-10, 10], [-17, 12], [-7, -5]],
+    '#102e41', hue);
+  ctx.shadowBlur = 0;
+  polygon([[0, -15], [4, 0], [0, 7], [-4, 0]], '#e8feff', null);
+  if (muzzle > 0) {
+    ctx.globalAlpha = muzzle / 0.065;
+    polygon([[0, -31], [5, -21], [0, -17], [-5, -21]], '#fff', null);
+  }
+  if (moving) {
+    ctx.globalAlpha = 0.7;
+    polygon([[-27, 5], [-34, 1], [-27, -3]], hue, null);
+    polygon([[27, 5], [34, 1], [27, -3]], hue, null);
+  }
+  ctx.restore();
+}
+
+function draw() {
+  backdrop();
+  ctx.save();
+  if (shake > 0) ctx.translate(random(-shake, shake), random(-shake, shake));
+  ctx.shadowColor = '#8df6ff';
+  ctx.shadowBlur = 10;
+  ctx.fillStyle = '#c7ffff';
+  for (const shot of shots) ctx.fillRect(shot.x - 1.7, shot.y - 9, 3.4, 18);
+  ctx.shadowColor = '#ff567f';
+  ctx.fillStyle = '#ff8fa6';
+  ctx.strokeStyle = '#ffe0e3';
+  ctx.lineWidth = 1.5;
+  for (const bullet of enemyShots) {
+    ctx.beginPath();
+    ctx.arc(bullet.x, bullet.y, 5, 0, TAU);
+    ctx.fill();
+    ctx.stroke();
+  }
+  ctx.shadowBlur = 0;
+  for (const enemy of enemies) drawEnemy(enemy);
+  if (mode !== 'over') drawShip();
+  for (const p of particles) {
+    ctx.globalAlpha = p.life / p.maxLife;
+    ctx.fillStyle = p.color;
+    ctx.fillRect(p.x, p.y, p.size, p.size);
+  }
+  ctx.restore();
+  if (flash > 0) {
+    ctx.fillStyle = `rgba(255, 103, 135, ${flash * 1.1})`;
+    ctx.fillRect(0, 0, W, H);
+  }
+}
+
+// Use short physics steps so fast shots cannot skip the collision radius.
+const step = 1 / 120;
+let latest = 0;
+let elapsed = 0;
+function frame(now) {
+  elapsed += Math.min(latest ? (now - latest) / 1000 : 0, 0.05);
+  latest = now;
+  while (elapsed >= step) {
+    simulate(step);
+    elapsed -= step;
+  }
+  draw();
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
