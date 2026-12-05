@@ -62,11 +62,11 @@
   <canvas aria-label="シューティングゲームのプレイ画面"></canvas>
   <header><div><span>STAGE</span><strong id="stage">01</strong></div>
     <div><span>SCORE</span><strong id="score">000000</strong></div></header>
-  <div id="control" hidden><b id="ship-mode">FIRE</b>ドラッグで移動 · 離すと連射</div>
+  <div id="control" hidden><b id="ship-mode">READY</b>押して連射 · ドラッグで移動</div>
   <section id="overlay" data-mode="ready" aria-labelledby="message">
     <div class="panel">
       <h1 id="message" role="status">VECTOR SQUADRON</h1>
-      <p id="detail">ドラッグで左右に移動<br>指を離して自動連射</p>
+      <p id="detail">押している間は自動連射<br>ドラッグで左右に移動</p>
       <button id="action" type="button" hidden>タップでスタート</button>
     <p id="fallback">プレイするには、JavaScriptを実行できるブラウザで開いてください。</p>
     </div>
@@ -215,7 +215,7 @@ function updateHud() {
 
 function updateControl() {
   control.toggleAttribute('data-dragging', pointer !== null);
-  shipMode.textContent = pointer === null ? 'FIRE' : 'MOVE';
+  shipMode.textContent = pointer === null ? 'READY' : 'FIRE';
 }
 
 function beginStage() {
@@ -249,7 +249,6 @@ function startGame() {
   pointer = null;
   updateControl();
   beginStage();
-  fireNow();
 }
 
 function lose() {
@@ -269,7 +268,7 @@ function clearStage() {
 }
 
 function fireNow() {
-  if (mode !== 'playing' || pointer !== null || shots.length >= CONFIG.maxShots) return;
+  if (mode !== 'playing' || pointer === null || shots.length >= CONFIG.maxShots) return;
   shots.push({ x: ship.x, y: ship.y - 19 });
   shotTimer = CONFIG.shotInterval;
   muzzle = 0.065;
@@ -282,7 +281,6 @@ function endPointer(event) {
   pointer = null;
   if (canvas.hasPointerCapture(id)) canvas.releasePointerCapture(id);
   updateControl();
-  fireNow();
 }
 
 canvas.addEventListener('pointerdown', event => {
@@ -292,6 +290,7 @@ canvas.addEventListener('pointerdown', event => {
   lastPointerX = event.clientX;
   canvas.setPointerCapture(pointer);
   updateControl();
+  fireNow();
 });
 canvas.addEventListener('pointermove', event => {
   if (event.pointerId !== pointer) return;
