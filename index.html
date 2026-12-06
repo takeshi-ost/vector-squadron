@@ -82,7 +82,7 @@ const CONFIG = {
   width: 450,
   height: 800,
   altitudeScale: 0, // 0 locks the playtest to one height; 1 uses the authored 3D range.
-  playerY: 700,
+  playerY: 650,
   shipRadius: 16,
   enemyRadius: 16,
   hitScale: 0.7,
@@ -92,6 +92,7 @@ const CONFIG = {
   dragSensitivity: 1,
   altitudeSensitivity: 1.8,
   shotInterval: 0.12,
+  shotHalfSpread: 11,
   shotSpeed: 950,
   maxShots: 8,
   columns: 6,
@@ -297,7 +298,7 @@ function clearStage() {
 
 function fireNow() {
   if (mode !== 'playing' || pointer === null || shots.length >= CONFIG.maxShots) return;
-  shots.push(point(ship.x, ship.y - 19, ship.z));
+  shots.push({ x: ship.x, y: ship.y - 19, z: ship.z, bank: shipBank });
   shotTimer = CONFIG.shotInterval;
   muzzle = 0.065;
   sound(630, 280, 0.055, 0.023);
@@ -517,9 +518,9 @@ function burst({ x, y, z }, color, count) {
   }
 }
 
-function collide(a, b, radius, altitudeTolerance) {
-  return Math.abs(a.z - b.z) <= altitudeTolerance
-    && (a.x - b.x) ** 2 + (a.y - b.y) ** 2 <= radius ** 2;
+function collide(a, b, radius, altitudeTolerance, halfWidth = 0) {
+  const dx = Math.max(0, Math.abs(a.x - b.x) - halfWidth);
+  return Math.abs(a.z - b.z) <= altitudeTolerance && dx ** 2 + (a.y - b.y) ** 2 <= radius ** 2;
 }
 
 function simulate(dt) {
@@ -565,7 +566,8 @@ function simulate(dt) {
   for (const shot of shots) {
     shot.y -= CONFIG.shotSpeed * dt;
     const enemy = enemies.find(e => e.health > 0 && e.state !== 'waiting'
-      && collide(shot, e, CONFIG.enemyRadius * CONFIG.hitScale + 2, CONFIG.playerShotAltitudeTolerance));
+      && collide(shot, e, CONFIG.enemyRadius * CONFIG.hitScale + 2,
+        CONFIG.playerShotAltitudeTolerance, CONFIG.shotHalfSpread));
     if (!enemy) continue;
     shot.spent = true;
     enemy.hit = 0.11;
@@ -771,6 +773,13 @@ function drawEnemy(enemy) {
   }
 }
 
+// Roll the two visible rails about the shot's path. The hit area stays horizontal.
+function shotRails({ x, y, z }, bank) {
+  const dx = Math.cos(bank) * CONFIG.shotHalfSpread;
+  const dz = Math.sin(bank) * CONFIG.shotHalfSpread;
+  return [point(x - dx, y, z - dz), point(x + dx, y, z + dz)];
+}
+
 function drawShip() {
   const firing = pointer !== null;
   const hue = firing ? '#ffd592' : '#7dfbe5';
@@ -798,10 +807,12 @@ function drawShip() {
   ctx.stroke();
 
   if (muzzle > 0) {
-    const nose = project(ship.x, ship.y - 19, ship.z);
     ctx.globalAlpha = muzzle / 0.065;
     ctx.fillStyle = altitudeColor('#ffffff', ship.z);
-    ctx.fillRect(nose.x - 2, nose.y - 3, 4, 6);
+    for (const rail of shotRails(point(ship.x, ship.y - 19, ship.z), shipBank)) {
+      const nose = project(rail.x, rail.y, rail.z);
+      ctx.fillRect(nose.x - 2, nose.y - 3, 4, 6);
+    }
     ctx.globalAlpha = 1;
   }
 }
@@ -819,7 +830,9 @@ function draw() {
     ctx.globalAlpha = fieldAlpha(shot.x, shot.y);
     ctx.lineWidth = 3.4 * project(shot.x, shot.y, shot.z).scale;
     ctx.beginPath();
-    segment(project(shot.x, shot.y - 9, shot.z), project(shot.x, shot.y + 9, shot.z));
+    for (const rail of shotRails(shot, shot.bank)) {
+      segment(project(rail.x, rail.y - 9, rail.z), project(rail.x, rail.y + 9, rail.z));
+    }
     ctx.stroke();
   }
   for (const bullet of enemyShots) {
