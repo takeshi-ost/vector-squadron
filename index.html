@@ -84,6 +84,9 @@ const CONFIG = {
   shipRadius: 16,
   enemyRadius: 16,
   hitScale: 0.7,
+  playerShotAltitudeTolerance: 38,
+  enemyShotAltitudeTolerance: 34,
+  shipAltitudeTolerance: 28,
   dragSensitivity: 1,
   altitudeSensitivity: 1.8,
   shotInterval: 0.12,
@@ -491,8 +494,9 @@ function burst({ x, y, z }, color, count) {
   }
 }
 
-function collide(a, b, radius) {
-  return (a.x - b.x) ** 2 + (a.y - b.y) ** 2 + (a.z - b.z) ** 2 <= radius ** 2;
+function collide(a, b, radius, altitudeTolerance) {
+  return Math.abs(a.z - b.z) <= altitudeTolerance
+    && (a.x - b.x) ** 2 + (a.y - b.y) ** 2 <= radius ** 2;
 }
 
 function simulate(dt) {
@@ -538,7 +542,7 @@ function simulate(dt) {
   for (const shot of shots) {
     shot.y -= CONFIG.shotSpeed * dt;
     const enemy = enemies.find(e => e.health > 0 && e.state !== 'waiting'
-      && collide(shot, e, CONFIG.enemyRadius * CONFIG.hitScale + 2));
+      && collide(shot, e, CONFIG.enemyRadius * CONFIG.hitScale + 2, CONFIG.playerShotAltitudeTolerance));
     if (!enemy) continue;
     shot.spent = true;
     enemy.hit = 0.11;
@@ -568,9 +572,9 @@ function simulate(dt) {
     && bullet.z > FLOOR_ALTITUDE && bullet.z < MAX_ALTITUDE + 35);
 
   const playerHitRadius = CONFIG.shipRadius * CONFIG.hitScale;
-  if (enemyShots.some(bullet => collide(ship, bullet, playerHitRadius + 4))
+  if (enemyShots.some(bullet => collide(ship, bullet, playerHitRadius + 4, CONFIG.enemyShotAltitudeTolerance))
     || enemies.some(enemy => enemy.state !== 'waiting'
-      && collide(ship, enemy, playerHitRadius + CONFIG.enemyRadius * CONFIG.hitScale))) {
+      && collide(ship, enemy, playerHitRadius + CONFIG.enemyRadius * CONFIG.hitScale, CONFIG.shipAltitudeTolerance))) {
     lose();
   } else if (enemies.length === 0) {
     clearStage();
