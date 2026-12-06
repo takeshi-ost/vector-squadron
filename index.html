@@ -91,6 +91,7 @@ const CONFIG = {
   shipAltitudeTolerance: 28,
   dragSensitivity: 1,
   altitudeSensitivity: 1.8,
+  gridZ: -50,
   lineBlackAltitude: 100,
   lineFadeExponent: 0.6,
   shotInterval: 0.12,
@@ -121,7 +122,7 @@ const CONFIG = {
   groundScrollSpeed: 95,
   groundEnemy: {
     contactRadius: 27, minZ: -50, maxZ: 50, spawnY: -55, firstSpawn: 0.8, minInterval: 2.4, maxInterval: 4.2,
-    color: '#ff806f', contactColor: '#ffe0ab'
+    contactColor: '#ffe0ab'
   },
   speedStep: 0.075,
   clearDuration: 1.5
@@ -545,7 +546,7 @@ function collide(a, b, radius, altitudeTolerance) {
 }
 
 function groundZ() {
-  return mix(-8, FLOOR_ALTITUDE, CONFIG.altitudeScale);
+  return CONFIG.gridZ;
 }
 
 function groundSectionRadius(role, z) {
@@ -776,7 +777,7 @@ function project(x, y, z = 0) {
   return {
     x: W / 2 + (x - W / 2) * scale,
     y: H / 2 + (CAMERA.referenceY - H / 2 + forward * pitchSin - z * pitchCos) * scale,
-    scale
+    z, scale
   };
 }
 
@@ -795,29 +796,53 @@ function fieldAlpha(x, y) {
     clamp((W + 25 - x) / 25, 0, 1));
 }
 
-function altitudeColor(hex, altitude) {
+function altitudeBrightness(altitude) {
   const distance = Math.min(Math.abs(altitude) / CONFIG.lineBlackAltitude, 1);
-  const brightness = 1 - distance ** CONFIG.lineFadeExponent;
+  return 1 - distance ** CONFIG.lineFadeExponent;
+}
+
+function altitudeColor(hex, altitude) {
+  const brightness = altitudeBrightness(altitude);
   const rgb = Number.parseInt(hex.slice(1), 16);
   const channels = [rgb >> 16, (rgb >> 8) & 255, rgb & 255];
   return '#' + channels.map(channel => Math.round(channel * brightness)
     .toString(16).padStart(2, '0')).join('');
 }
 
-const GRADIENT_HEIGHTS = [-100, -75, -50, -25, -10, -4, -1, 0, 1, 4, 10, 25, 50, 75, 100];
+const WIRE_GRAY = 220;
+const GRAY_COLORS = Array.from({ length: WIRE_GRAY + 1 }, (_, value) =>
+  '#' + value.toString(16).padStart(2, '0').repeat(3)
+);
+const GRADIENT_HEIGHTS = [-1, -0.75, -0.5, -0.25, -0.1, -0.04, -0.01, 0, 0.01, 0.04, 0.1, 0.25, 0.5, 0.75, 1]
+  .map(level => level * CONFIG.lineBlackAltitude);
 
-function altitudeGradient(from, to, fromZ, toZ, hex, opacity = '') {
+function wireColor(z) {
+  return GRAY_COLORS[Math.round(WIRE_GRAY * altitudeBrightness(z))];
+}
+
+function wireGradient(from, to) {
+  const fromColor = wireColor(from.z);
+  const toColor = wireColor(to.z);
+  if (fromColor === toColor && from.z * to.z >= 0) return fromColor;
+
   const gradient = ctx.createLinearGradient(from.x, from.y, to.x, to.y);
-  gradient.addColorStop(0, altitudeColor(hex, fromZ) + opacity);
+  gradient.addColorStop(0, fromColor);
   for (const z of GRADIENT_HEIGHTS) {
-    const t = (z - fromZ) / (toZ - fromZ);
+    const t = (z - from.z) / (to.z - from.z);
     if (t <= 0 || t >= 1) continue;
     // Perspective changes where each world-height sample lands on the screen.
     const projectedT = t * from.scale / mix(to.scale, from.scale, t);
-    gradient.addColorStop(projectedT, altitudeColor(hex, z) + opacity);
+    gradient.addColorStop(projectedT, wireColor(z));
   }
-  gradient.addColorStop(1, altitudeColor(hex, toZ) + opacity);
+  gradient.addColorStop(1, toColor);
   return gradient;
+}
+
+function strokeWire(from, to) {
+  ctx.strokeStyle = wireGradient(from, to);
+  ctx.beginPath();
+  segment(from, to);
+  ctx.stroke();
 }
 
 function backdrop() {
@@ -837,7 +862,7 @@ function backdrop() {
   ctx.globalAlpha = 1;
 
   const grid = ctx.createLinearGradient(0, 135, 0, H);
-  const floorColor = altitudeColor('#5dbce9', groundZ());
+  const floorColor = wireColor(groundZ());
   grid.addColorStop(0, floorColor + '00');
   grid.addColorStop(0.36, floorColor + '30');
   grid.addColorStop(1, floorColor + '54');
@@ -899,15 +924,12 @@ function modelPoint(actor, pose, [x, y, z]) {
 }
 
 function traceMesh(points, paths) {
-  ctx.beginPath();
-  for (const [first, ...rest] of paths) {
-    ctx.moveTo(points[first].x, points[first].y);
-    for (const index of rest) ctx.lineTo(points[index].x, points[index].y);
+  for (const path of paths) {
+    for (let i = 1; i < path.length; i++) strokeWire(points[path[i - 1]], points[path[i]]);
   }
-  ctx.stroke();
 }
 
-function drawModel(actor, mesh, yaw, roll, pitch, hue, alpha = 1) {
+function drawModel(actor, mesh, yaw, roll, pitch, alpha = 1) {
   if (alpha <= 0) return;
   const pose = {
     yawCos: Math.cos(yaw), yawSin: Math.sin(yaw),
@@ -920,23 +942,16 @@ function drawModel(actor, mesh, yaw, roll, pitch, hue, alpha = 1) {
   ctx.globalAlpha = alpha;
   ctx.lineJoin = 'round';
   ctx.lineCap = 'round';
-  const outline = altitudeColor(hue, actor.z);
-  ctx.strokeStyle = outline;
-  ctx.lineWidth = 1.5 * center.scale;
-  ctx.shadowColor = outline;
-  ctx.shadowBlur = 6;
+  ctx.lineWidth = (actor.hit > 0 ? 2.25 : 1.55) * center.scale;
   traceMesh(points, mesh.hull);
-  ctx.shadowBlur = 0;
-  ctx.strokeStyle = altitudeColor('#f0fdff', actor.z);
   ctx.lineWidth = 1.05 * center.scale;
   traceMesh(points, mesh.detail);
   ctx.restore();
 }
 
 function drawEnemy(enemy) {
-  const hue = enemy.hit > 0 ? '#ffffff' : enemy.role.color;
   const roll = enemy.state === 'formation' ? 0 : Math.sin(enemy.angle) * 0.48;
-  drawModel(enemy, ENEMY_MESHES[enemy.layer], enemy.angle, roll, enemy.pitch, hue, fieldAlpha(enemy.x, enemy.y));
+  drawModel(enemy, ENEMY_MESHES[enemy.layer], enemy.angle, roll, enemy.pitch, fieldAlpha(enemy.x, enemy.y));
   if (enemy.health > 1 && enemy.y > 42 && enemy.x >= 0 && enemy.x <= W) {
     const beacon = project(enemy.x, enemy.y, enemy.z + 21);
     ctx.fillStyle = altitudeColor('#fff6bf', enemy.z + 21);
@@ -953,27 +968,25 @@ function shotRails({ x, y, z }, bank) {
 
 function drawShip() {
   const firing = pointer !== null;
-  const hue = firing ? '#ffd592' : '#7dfbe5';
   if (Math.abs(ship.z) > 5) {
     const reference = project(ship.x, ship.y);
     const center = project(ship.x, ship.y, ship.z);
-    ctx.strokeStyle = altitudeGradient(reference, center, 0, ship.z, '#89bad8', '84');
+    ctx.globalAlpha = 0.52;
     ctx.lineWidth = 1;
-    ctx.beginPath();
-    segment(reference, center);
-    ctx.stroke();
-    ctx.strokeStyle = '#89bad884';
+    strokeWire(reference, center);
+    ctx.strokeStyle = wireColor(0);
     ctx.beginPath();
     ctx.moveTo(reference.x + 4, reference.y);
     ctx.arc(reference.x, reference.y, 4, 0, TAU);
     ctx.stroke();
+    ctx.globalAlpha = 1;
   }
-  drawModel(ship, PLAYER_MESH, 0, shipBank, 0, hue);
+  drawModel(ship, PLAYER_MESH, 0, shipBank, 0);
   const exhaust = (firing ? 26 : 20) + Math.sin(spaceTime * 54) * 2;
   const left = project(ship.x - 4, ship.y + 14, ship.z);
   const right = project(ship.x + 4, ship.y + 14, ship.z);
   const tip = project(ship.x, ship.y + exhaust, ship.z);
-  ctx.strokeStyle = altitudeColor(hue, ship.z);
+  ctx.strokeStyle = wireColor(ship.z);
   ctx.lineWidth = 1;
   ctx.beginPath();
   segment(left, tip);
@@ -1021,20 +1034,15 @@ function drawGroundEnemy(enemy) {
   ctx.lineJoin = 'round';
   ctx.lineWidth = size;
   ctx.globalAlpha = alpha * 0.58;
-  ctx.strokeStyle = altitudeColor(enemy.role.color, floor);
+  ctx.strokeStyle = wireColor(floor);
   strokeRing(base);
   ctx.globalAlpha = alpha;
   ctx.lineWidth = 1.55 * size;
-  for (const vertex of base) {
-    ctx.strokeStyle = altitudeGradient(vertex, apex, floor, topZ, enemy.role.color);
-    ctx.beginPath();
-    segment(vertex, apex);
-    ctx.stroke();
-  }
+  for (const vertex of base) strokeWire(vertex, apex);
 
   if (groundSectionRadius(enemy.role, ship.z) > 0) {
     ctx.lineWidth = 1.85 * size;
-    ctx.strokeStyle = altitudeColor(enemy.role.contactColor, ship.z);
+    ctx.strokeStyle = wireColor(ship.z);
     strokeRing(groundRing(enemy, ship.z));
   }
   ctx.restore();
@@ -1052,7 +1060,7 @@ function draw() {
     ctx.globalAlpha = fieldAlpha(shot.x, shot.y);
     for (const rail of shotRails(shot, shot.bank)) {
       const head = project(rail.x, rail.y - 9, rail.z);
-      ctx.strokeStyle = altitudeColor('#c7ffff', rail.z);
+      ctx.strokeStyle = wireColor(rail.z);
       ctx.shadowColor = ctx.strokeStyle;
       ctx.lineWidth = 3.4 * head.scale;
       ctx.beginPath();
@@ -1062,9 +1070,9 @@ function draw() {
   }
   for (const bullet of enemyShots) {
     const p = project(bullet.x, bullet.y, bullet.z);
-    ctx.shadowColor = altitudeColor('#ff567f', bullet.z);
+    ctx.strokeStyle = wireColor(bullet.z);
+    ctx.shadowColor = ctx.strokeStyle;
     ctx.fillStyle = altitudeColor('#ff8fa6', bullet.z);
-    ctx.strokeStyle = altitudeColor('#ffe0e3', bullet.z);
     ctx.globalAlpha = fieldAlpha(bullet.x, bullet.y);
     ctx.lineWidth = 1.5 * p.scale;
     ctx.beginPath();
