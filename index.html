@@ -91,6 +91,8 @@ const CONFIG = {
   shipAltitudeTolerance: 28,
   dragSensitivity: 1,
   altitudeSensitivity: 1.8,
+  lineBlackAltitude: 100,
+  lineFadeExponent: 0.6,
   shotInterval: 0.12,
   shotHalfSpread: 11,
   shotSpeed: 950,
@@ -728,13 +730,28 @@ function fieldAlpha(x, y) {
 }
 
 function altitudeColor(hex, altitude) {
-  const level = clamp(altitude / MAX_ALTITUDE, -1, 1);
-  const target = level < 0 ? 0 : 255;
-  const amount = Math.abs(level) * (level < 0 ? 0.45 : 0.32);
+  const distance = Math.min(Math.abs(altitude) / CONFIG.lineBlackAltitude, 1);
+  const brightness = 1 - distance ** CONFIG.lineFadeExponent;
   const rgb = Number.parseInt(hex.slice(1), 16);
   const channels = [rgb >> 16, (rgb >> 8) & 255, rgb & 255];
-  return '#' + channels.map(channel => Math.round(mix(channel, target, amount))
+  return '#' + channels.map(channel => Math.round(channel * brightness)
     .toString(16).padStart(2, '0')).join('');
+}
+
+const GRADIENT_HEIGHTS = [-100, -75, -50, -25, -10, -4, -1, 0, 1, 4, 10, 25, 50, 75, 100];
+
+function altitudeGradient(from, to, fromZ, toZ, hex, opacity = '') {
+  const gradient = ctx.createLinearGradient(from.x, from.y, to.x, to.y);
+  gradient.addColorStop(0, altitudeColor(hex, fromZ) + opacity);
+  for (const z of GRADIENT_HEIGHTS) {
+    const t = (z - fromZ) / (toZ - fromZ);
+    if (t <= 0 || t >= 1) continue;
+    // Perspective changes where each world-height sample lands on the screen.
+    const projectedT = t * from.scale / mix(to.scale, from.scale, t);
+    gradient.addColorStop(projectedT, altitudeColor(hex, z) + opacity);
+  }
+  gradient.addColorStop(1, altitudeColor(hex, toZ) + opacity);
+  return gradient;
 }
 
 function backdrop() {
@@ -754,7 +771,7 @@ function backdrop() {
   ctx.globalAlpha = 1;
 
   const grid = ctx.createLinearGradient(0, 135, 0, H);
-  const floorColor = altitudeColor('#5dbce9', FLOOR_ALTITUDE);
+  const floorColor = altitudeColor('#5dbce9', groundZ());
   grid.addColorStop(0, floorColor + '00');
   grid.addColorStop(0.36, floorColor + '30');
   grid.addColorStop(1, floorColor + '54');
@@ -856,7 +873,7 @@ function drawEnemy(enemy) {
   drawModel(enemy, ENEMY_MESHES[enemy.layer], enemy.angle, roll, enemy.pitch, hue, fieldAlpha(enemy.x, enemy.y));
   if (enemy.health > 1 && enemy.y > 42 && enemy.x >= 0 && enemy.x <= W) {
     const beacon = project(enemy.x, enemy.y, enemy.z + 21);
-    ctx.fillStyle = altitudeColor('#fff6bf', enemy.z);
+    ctx.fillStyle = altitudeColor('#fff6bf', enemy.z + 21);
     ctx.fillRect(beacon.x - 1.6, beacon.y - 1.6, 3.2, 3.2);
   }
 }
@@ -874,10 +891,13 @@ function drawShip() {
   if (Math.abs(ship.z) > 5) {
     const reference = project(ship.x, ship.y);
     const center = project(ship.x, ship.y, ship.z);
-    ctx.strokeStyle = altitudeColor('#89bad8', ship.z) + '84';
+    ctx.strokeStyle = altitudeGradient(reference, center, 0, ship.z, '#89bad8', '84');
     ctx.lineWidth = 1;
     ctx.beginPath();
     segment(reference, center);
+    ctx.stroke();
+    ctx.strokeStyle = '#89bad884';
+    ctx.beginPath();
     ctx.moveTo(reference.x + 4, reference.y);
     ctx.arc(reference.x, reference.y, 4, 0, TAU);
     ctx.stroke();
@@ -896,9 +916,9 @@ function drawShip() {
 
   if (muzzle > 0) {
     ctx.globalAlpha = muzzle / 0.065;
-    ctx.fillStyle = altitudeColor('#ffffff', ship.z);
     for (const rail of shotRails(point(ship.x, ship.y - 19, ship.z), shipBank)) {
       const nose = project(rail.x, rail.y, rail.z);
+      ctx.fillStyle = altitudeColor('#ffffff', rail.z);
       ctx.fillRect(nose.x - 2, nose.y - 3, 4, 6);
     }
     ctx.globalAlpha = 1;
@@ -929,8 +949,7 @@ function drawGroundEnemy(enemy) {
   const topZ = enemy.role.maxZ;
   const base = groundRing(enemy, floor);
   const apex = project(enemy.x, enemy.y, topZ);
-  const baseCenter = project(enemy.x, enemy.y, floor);
-  const size = baseCenter.scale;
+  const size = project(enemy.x, enemy.y, floor).scale;
 
   ctx.save();
   ctx.lineJoin = 'round';
@@ -938,15 +957,14 @@ function drawGroundEnemy(enemy) {
   ctx.globalAlpha = alpha * 0.58;
   ctx.strokeStyle = altitudeColor(enemy.role.color, floor);
   strokeRing(base);
-  const edgeColor = ctx.createLinearGradient(baseCenter.x, baseCenter.y, apex.x, apex.y);
-  edgeColor.addColorStop(0, altitudeColor(enemy.role.color, floor));
-  edgeColor.addColorStop(1, altitudeColor(enemy.role.color, topZ));
   ctx.globalAlpha = alpha;
   ctx.lineWidth = 1.55 * size;
-  ctx.strokeStyle = edgeColor;
-  ctx.beginPath();
-  for (const vertex of base) segment(vertex, apex);
-  ctx.stroke();
+  for (const vertex of base) {
+    ctx.strokeStyle = altitudeGradient(vertex, apex, floor, topZ, enemy.role.color);
+    ctx.beginPath();
+    segment(vertex, apex);
+    ctx.stroke();
+  }
 
   if (groundSectionRadius(enemy.role, ship.z) > 0) {
     ctx.lineWidth = 1.85 * size;
@@ -965,15 +983,16 @@ function draw() {
   ctx.lineCap = 'round';
   ctx.shadowBlur = 9;
   for (const shot of shots) {
-    ctx.strokeStyle = altitudeColor('#c7ffff', shot.z);
-    ctx.shadowColor = ctx.strokeStyle;
     ctx.globalAlpha = fieldAlpha(shot.x, shot.y);
-    ctx.lineWidth = 3.4 * project(shot.x, shot.y, shot.z).scale;
-    ctx.beginPath();
     for (const rail of shotRails(shot, shot.bank)) {
-      segment(project(rail.x, rail.y - 9, rail.z), project(rail.x, rail.y + 9, rail.z));
+      const head = project(rail.x, rail.y - 9, rail.z);
+      ctx.strokeStyle = altitudeColor('#c7ffff', rail.z);
+      ctx.shadowColor = ctx.strokeStyle;
+      ctx.lineWidth = 3.4 * head.scale;
+      ctx.beginPath();
+      segment(head, project(rail.x, rail.y + 9, rail.z));
+      ctx.stroke();
     }
-    ctx.stroke();
   }
   for (const bullet of enemyShots) {
     const p = project(bullet.x, bullet.y, bullet.z);
