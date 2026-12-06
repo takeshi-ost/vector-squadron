@@ -80,7 +80,7 @@
 const CONFIG = {
   width: 450,
   height: 800,
-  playerY: 528,
+  playerY: 578,
   shipRadius: 16,
   enemyRadius: 16,
   hitScale: 0.7,
@@ -93,17 +93,18 @@ const CONFIG = {
   shotSpeed: 950,
   maxShots: 8,
   columns: 6,
-  rows: [
+  depthRows: 4,
+  altitudeLayers: [
     { altitude: 75, health: 2, score: 300, color: '#ffb36e' },
     { altitude: 0, health: 1, score: 200, color: '#db91ff' },
     { altitude: -75, health: 1, score: 100, color: '#5aefcf' }
   ],
   slotGapX: 54,
-  slotGapY: 44,
-  formationY: 147,
+  slotGapY: 93,
+  formationY: 120,
   sway: 39,
   swayRate: 1.15,
-  entrySpacing: 0.15,
+  entrySpacing: 0.075,
   entryDuration: 2.2,
   diveInterval: 2.7,
   minDiveInterval: 0.95,
@@ -240,16 +241,21 @@ function beginStage() {
   diveTimer = diveInterval();
   shots = [];
   enemyShots = [];
-  enemies = CONFIG.rows.flatMap((role, row) =>
+  enemies = Array.from({ length: CONFIG.depthRows }, (_, row) =>
     Array.from({ length: CONFIG.columns }, (_, column) => {
       const side = column < CONFIG.columns / 2 ? -1 : 1;
       const columnsOnSide = side < 0 ? Math.ceil(CONFIG.columns / 2) : Math.floor(CONFIG.columns / 2);
       const order = side < 0 ? column : CONFIG.columns - 1 - column;
-      const delay = (row * columnsOnSide + order) * CONFIG.entrySpacing;
-      return { row, column, role, side, delay, health: role.health, angle: 0, pitch: 0,
-        x: side < 0 ? -34 : W + 34, y: 86, z: role.altitude, state: 'waiting', hit: 0 };
-    })
-  );
+      return CONFIG.altitudeLayers.map((role, layer) => {
+        const entryOrder = (row * columnsOnSide + order) * CONFIG.altitudeLayers.length + layer;
+        return {
+          row, column, layer, role, side, delay: entryOrder * CONFIG.entrySpacing,
+          health: role.health, angle: 0, pitch: 0,
+          x: side < 0 ? -34 : W + 34, y: 86, z: role.altitude, state: 'waiting', hit: 0
+        };
+      });
+    }).flat()
+  ).flat();
   showMode('playing');
   updateHud();
 }
@@ -378,9 +384,11 @@ function diveInterval() {
 function slot(enemy) {
   const columnOffset = enemy.column - (CONFIG.columns - 1) / 2;
   const wingRise = 6 * (Math.abs(columnOffset) - 1.5);
+  // Offset the layers slightly so their outlines show through the formation.
+  const layerOffset = (enemy.layer - (CONFIG.altitudeLayers.length - 1) / 2) * 14;
   const formationLift = Math.sin(stageTime * CONFIG.swayRate * 0.75) * 5;
   return point(
-    W / 2 + columnOffset * CONFIG.slotGapX + Math.sin(stageTime * CONFIG.swayRate) * CONFIG.sway,
+    W / 2 + columnOffset * CONFIG.slotGapX + layerOffset + Math.sin(stageTime * CONFIG.swayRate) * CONFIG.sway,
     CONFIG.formationY + enemy.row * CONFIG.slotGapY,
     enemy.role.altitude + wingRise + formationLift
   );
@@ -581,21 +589,20 @@ function simulate(dt) {
   }
 }
 
-// The camera looks down the flight plane. Calibrate its depth and framing
-// at the player so the existing screen position and drag scale stay intact.
-const CAMERA = { verticalFov: 50, downwardTilt: 53 };
+// Keep the camera anchored to the flight plane when the starting position moves.
+const CAMERA = { verticalFov: 50, downwardTilt: 53, referenceY: 528 };
 const focalLength = H / (2 * Math.tan(CAMERA.verticalFov * Math.PI / 360));
 const cameraPitch = CAMERA.downwardTilt * Math.PI / 180;
 const pitchSin = Math.sin(cameraPitch);
 const pitchCos = Math.cos(cameraPitch);
 
 function project(x, y, z = 0) {
-  const forward = y - CONFIG.playerY;
+  const forward = y - CAMERA.referenceY;
   const depth = focalLength - forward * pitchCos - z * pitchSin;
   const scale = focalLength / depth;
   return {
     x: W / 2 + (x - W / 2) * scale,
-    y: H / 2 + (CONFIG.playerY - H / 2 + forward * pitchSin - z * pitchCos) * scale,
+    y: H / 2 + (CAMERA.referenceY - H / 2 + forward * pitchSin - z * pitchCos) * scale,
     scale
   };
 }
@@ -740,7 +747,7 @@ function drawModel(actor, mesh, yaw, roll, pitch, hue, alpha = 1) {
 function drawEnemy(enemy) {
   const hue = enemy.hit > 0 ? '#ffffff' : enemy.role.color;
   const roll = enemy.state === 'formation' ? 0 : Math.sin(enemy.angle) * 0.48;
-  drawModel(enemy, ENEMY_MESHES[enemy.row], enemy.angle, roll, enemy.pitch, hue, fieldAlpha(enemy.x, enemy.y));
+  drawModel(enemy, ENEMY_MESHES[enemy.layer], enemy.angle, roll, enemy.pitch, hue, fieldAlpha(enemy.x, enemy.y));
   if (enemy.health > 1 && enemy.y > 42 && enemy.x >= 0 && enemy.x <= W) {
     const beacon = project(enemy.x, enemy.y, enemy.z + 21);
     ctx.fillStyle = altitudeColor('#fff6bf', enemy.z);
