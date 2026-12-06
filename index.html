@@ -20,12 +20,13 @@
   }
   canvas { display: block; width: 100%; height: 100%; touch-action: none; }
   header {
-    position: absolute; inset: 0 0 auto; display: flex; justify-content: space-between;
+    position: absolute; inset: 0 0 auto; display: grid; grid-template-columns: repeat(3, 1fr);
     padding: max(3.7cqw, env(safe-area-inset-top)) 5.3cqw 2.7cqw;
     background: linear-gradient(#080d1af7, #080d1aba, transparent); pointer-events: none;
     font-family: ui-monospace, monospace;
   }
   header div { display: grid; gap: .4cqw; }
+  header div:nth-child(2) { text-align: center; }
   header div:last-child { text-align: right; }
   header span { font-size: 2.55cqw; color: #addae8; letter-spacing: .18em; }
   header strong { font-size: 5.3cqw; line-height: 1; color: #f3fcff; font-variant-numeric: tabular-nums; }
@@ -61,12 +62,13 @@
 <main aria-label="VECTOR SQUADRON">
   <canvas aria-label="シューティングゲームのプレイ画面"></canvas>
   <header><div><span>STAGE</span><strong id="stage">01</strong></div>
+    <div><span>ALT</span><strong id="altitude">0</strong></div>
     <div><span>SCORE</span><strong id="score">000000</strong></div></header>
-  <div id="control" hidden><b id="ship-mode">READY</b>押して連射 · ドラッグで移動</div>
+  <div id="control" hidden><b id="ship-mode">READY</b>左右で移動 · 上下で高度変更 · 押して連射</div>
   <section id="overlay" data-mode="ready" aria-labelledby="message">
     <div class="panel">
       <h1 id="message" role="status">VECTOR SQUADRON</h1>
-      <p id="detail">押している間は自動連射<br>ドラッグで左右に移動</p>
+      <p id="detail">左右で移動・上下で高度変更<br>押している間は自動連射</p>
       <button id="action" type="button" hidden>タップでスタート</button>
     <p id="fallback">プレイするには、JavaScriptを実行できるブラウザで開いてください。</p>
     </div>
@@ -83,14 +85,15 @@ const CONFIG = {
   enemyRadius: 16,
   hitScale: 0.7,
   dragSensitivity: 1,
+  altitudeSensitivity: 1.8,
   shotInterval: 0.12,
   shotSpeed: 950,
   maxShots: 8,
   columns: 6,
   rows: [
-    { health: 2, score: 300, color: '#ffb36e' },
-    { health: 1, score: 200, color: '#db91ff' },
-    { health: 1, score: 100, color: '#5aefcf' }
+    { altitude: 75, health: 2, score: 300, color: '#ffb36e' },
+    { altitude: 0, health: 1, score: 200, color: '#db91ff' },
+    { altitude: -75, health: 1, score: 100, color: '#5aefcf' }
   ],
   slotGapX: 54,
   slotGapY: 44,
@@ -110,10 +113,13 @@ const CONFIG = {
 
 const W = CONFIG.width;
 const H = CONFIG.height;
+const MAX_ALTITUDE = W / 4;
+const FLOOR_ALTITUDE = -MAX_ALTITUDE - 26;
 const canvas = document.querySelector('canvas');
 const ctx = canvas.getContext('2d', { alpha: false });
 const stageLabel = document.querySelector('#stage');
 const scoreLabel = document.querySelector('#score');
+const altitudeLabel = document.querySelector('#altitude');
 const control = document.querySelector('#control');
 const shipMode = document.querySelector('#ship-mode');
 const overlay = document.querySelector('#overlay');
@@ -123,14 +129,14 @@ const action = document.querySelector('#action');
 
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 const mix = (from, to, t) => from + (to - from) * t;
-const point = (x, y) => ({ x, y });
+const point = (x, y, z = 0) => ({ x, y, z });
 const TAU = Math.PI * 2;
 const random = (min, max) => mix(min, max, Math.random());
 
 const stars = Array.from({ length: 96 }, () => ({
   x: random(0, W), y: random(0, H), depth: random(0.2, 1)
 }));
-const ship = { x: W / 2, y: CONFIG.playerY };
+const ship = point(W / 2, CONFIG.playerY);
 let mode = 'ready';
 let stage = 1;
 let score = 0;
@@ -149,6 +155,7 @@ let enemyShots = [];
 let particles = [];
 let pointer = null;
 let lastPointerX = 0;
+let lastPointerY = 0;
 let audio;
 
 function resize() {
@@ -214,6 +221,11 @@ function updateHud() {
   scoreLabel.textContent = String(score).padStart(6, '0');
 }
 
+function updateAltitude() {
+  const altitude = Math.round(ship.z);
+  altitudeLabel.textContent = altitude > 0 ? `+${altitude}` : String(altitude);
+}
+
 function updateControl() {
   control.toggleAttribute('data-dragging', pointer !== null);
   shipMode.textContent = pointer === null ? 'READY' : 'FIRE';
@@ -231,8 +243,8 @@ function beginStage() {
       const columnsOnSide = side < 0 ? Math.ceil(CONFIG.columns / 2) : Math.floor(CONFIG.columns / 2);
       const order = side < 0 ? column : CONFIG.columns - 1 - column;
       const delay = (row * columnsOnSide + order) * CONFIG.entrySpacing;
-      return { row, column, role, side, delay, health: role.health, angle: 0,
-        x: side < 0 ? -34 : W + 34, y: 86, state: 'waiting', hit: 0 };
+      return { row, column, role, side, delay, health: role.health, angle: 0, pitch: 0,
+        x: side < 0 ? -34 : W + 34, y: 86, z: role.altitude, state: 'waiting', hit: 0 };
     })
   );
   showMode('playing');
@@ -245,6 +257,8 @@ function startGame() {
   stage = 1;
   score = 0;
   ship.x = W / 2;
+  ship.z = 0;
+  updateAltitude();
   particles = [];
   muzzle = flash = shake = shipBank = 0;
   pointer = null;
@@ -253,7 +267,7 @@ function startGame() {
 }
 
 function lose() {
-  burst(ship.x, ship.y, '#7dfbe5', 34);
+  burst(ship, '#7dfbe5', 34);
   flash = 0.24;
   shake = 12;
   sound(145, 34, 0.48, 0.15, 'sawtooth');
@@ -270,7 +284,7 @@ function clearStage() {
 
 function fireNow() {
   if (mode !== 'playing' || pointer === null || shots.length >= CONFIG.maxShots) return;
-  shots.push({ x: ship.x, y: ship.y - 19 });
+  shots.push(point(ship.x, ship.y - 19, ship.z));
   shotTimer = CONFIG.shotInterval;
   muzzle = 0.065;
   sound(630, 280, 0.055, 0.023);
@@ -289,16 +303,24 @@ canvas.addEventListener('pointerdown', event => {
   unlockAudio();
   pointer = event.pointerId;
   lastPointerX = event.clientX;
+  lastPointerY = event.clientY;
   canvas.setPointerCapture(pointer);
   updateControl();
   fireNow();
 });
 canvas.addEventListener('pointermove', event => {
   if (event.pointerId !== pointer) return;
-  const delta = (event.clientX - lastPointerX) * W / canvas.getBoundingClientRect().width;
+  const logicalPerPixel = W / canvas.getBoundingClientRect().width;
+  const dx = (event.clientX - lastPointerX) * logicalPerPixel;
+  const dy = (lastPointerY - event.clientY) * logicalPerPixel;
   lastPointerX = event.clientX;
-  ship.x = clamp(ship.x + delta * CONFIG.dragSensitivity, 20, W - 20);
-  shipBank = clamp(shipBank - delta * 0.028, -0.52, 0.52);
+  lastPointerY = event.clientY;
+  ship.z = clamp(ship.z + dy * CONFIG.altitudeSensitivity, -MAX_ALTITUDE, MAX_ALTITUDE);
+  const scale = project(W / 2, ship.y, ship.z).scale;
+  const halfWidth = Math.min(W / 2 - 20, (W / 2 - 20) / scale);
+  ship.x = clamp(ship.x + dx * CONFIG.dragSensitivity / scale, W / 2 - halfWidth, W / 2 + halfWidth);
+  shipBank = clamp(shipBank - dx * 0.028, -0.52, 0.52);
+  updateAltitude();
 });
 for (const name of ['pointerup', 'pointercancel', 'lostpointercapture']) {
   canvas.addEventListener(name, endPointer);
@@ -320,8 +342,10 @@ function cubic(a, b, c, d, t) {
   return {
     x: u ** 3 * a.x + 3 * u * u * t * b.x + 3 * u * t * t * c.x + t ** 3 * d.x,
     y: u ** 3 * a.y + 3 * u * u * t * b.y + 3 * u * t * t * c.y + t ** 3 * d.y,
+    z: u ** 3 * a.z + 3 * u * u * t * b.z + 3 * u * t * t * c.z + t ** 3 * d.z,
     dx: 3 * (u * u * (b.x - a.x) + 2 * u * t * (c.x - b.x) + t * t * (d.x - c.x)),
-    dy: 3 * (u * u * (b.y - a.y) + 2 * u * t * (c.y - b.y) + t * t * (d.y - c.y))
+    dy: 3 * (u * u * (b.y - a.y) + 2 * u * t * (c.y - b.y) + t * t * (d.y - c.y)),
+    dz: 3 * (u * u * (b.z - a.z) + 2 * u * t * (c.z - b.z) + t * t * (d.z - c.z))
   };
 }
 
@@ -330,9 +354,17 @@ function follow(enemy, p, dt, facing = 0) {
   const toFront = Math.atan2(Math.sin(-targetAngle), Math.cos(targetAngle));
   const target = targetAngle + toFront * facing;
   const delta = Math.atan2(Math.sin(target - enemy.angle), Math.cos(target - enemy.angle));
-  enemy.angle += delta * (1 - Math.exp(-26 * dt));
-  enemy.x = p.x;
-  enemy.y = p.y;
+  const turn = 1 - Math.exp(-26 * dt);
+  enemy.angle += delta * turn;
+  const pathPitch = clamp(Math.atan2(p.dz, Math.hypot(p.dx, p.dy)), -0.7, 0.7);
+  enemy.pitch = mix(enemy.pitch, pathPitch * (1 - facing), turn);
+  setPosition(enemy, p);
+}
+
+function setPosition(actor, position) {
+  actor.x = position.x;
+  actor.y = position.y;
+  actor.z = position.z;
 }
 
 const difficulty = () => 1 + Math.min(stage - 1, 20) * CONFIG.speedStep;
@@ -341,34 +373,40 @@ function diveInterval() {
 }
 
 function slot(enemy) {
-  return point(W / 2 + (enemy.column - (CONFIG.columns - 1) / 2) * CONFIG.slotGapX
-    + Math.sin(stageTime * CONFIG.swayRate) * CONFIG.sway,
-  CONFIG.formationY + enemy.row * CONFIG.slotGapY);
+  const columnOffset = enemy.column - (CONFIG.columns - 1) / 2;
+  const wingRise = 6 * (Math.abs(columnOffset) - 1.5);
+  const formationLift = Math.sin(stageTime * CONFIG.swayRate * 0.75) * 5;
+  return point(
+    W / 2 + columnOffset * CONFIG.slotGapX + Math.sin(stageTime * CONFIG.swayRate) * CONFIG.sway,
+    CONFIG.formationY + enemy.row * CONFIG.slotGapY,
+    enemy.role.altitude + wingRise + formationLift
+  );
 }
 
 function startEntry(enemy) {
   const mirror = x => W / 2 + x * enemy.side;
-  const p = (x, y) => point(mirror(x), y + enemy.row * 12);
+  const p = (x, y, z) => point(mirror(x), y + enemy.row * 12, z + enemy.role.altitude * 0.35);
   // Consecutive Béziers share a knot and a tangent for continuous flight.
   const layouts = [
-    [p(263, 60), p(120, 60), p(-54, 375), p(98, 402), p(250, 429), p(230, 61)],
-    [p(253, 63), p(103, 48), p(-201, 112), p(-140, 304), p(-79, 496), p(173, 332)],
-    [p(141, -38), p(155, 133), p(32, 159), p(-84, 279), p(-200, 399), p(104, 470)]
+    [p(263, 60, -58), p(120, 60, -80), p(-54, 375, 95), p(98, 402, 54), p(250, 429, 13), p(230, 61, -64)],
+    [p(253, 63, 72), p(103, 48, 104), p(-201, 112, -60), p(-140, 304, -35), p(-79, 496, -10), p(173, 332, 98)],
+    [p(141, -38, -25), p(155, 133, 105), p(32, 159, 108), p(-84, 279, 22), p(-200, 399, -64), p(104, 470, -75)]
   ];
   enemy.path = layouts[(stage - 1) % layouts.length];
   enemy.age = 0;
   enemy.state = 'entering';
-  enemy.x = enemy.path[0].x;
-  enemy.y = enemy.path[0].y;
+  setPosition(enemy, enemy.path[0]);
   enemy.angle = Math.atan2(enemy.path[0].x - enemy.path[1].x, enemy.path[1].y - enemy.path[0].y);
 }
 
 function startDive(enemy) {
-  const aimX = ship.x;
   const wing = enemy.x < W / 2 ? -1 : 1;
+  const crest = clamp(enemy.z + wing * 92, -MAX_ALTITUDE, MAX_ALTITUDE);
   enemy.path = [
-    point(enemy.x, enemy.y), point(clamp(enemy.x + wing * 123, 15, W - 15), enemy.y + 45),
-    point(clamp(aimX - wing * 145, -18, W + 18), H * 0.61), point(aimX, H + 38)
+    point(enemy.x, enemy.y, enemy.z),
+    point(clamp(enemy.x + wing * 123, 15, W - 15), enemy.y + 45, crest),
+    point(clamp(ship.x - wing * 145, -18, W + 18), H * 0.61, ship.z),
+    point(ship.x, H + 38, ship.z)
   ];
   enemy.shotTimes = Math.random() < 0.52 ? [0.38, 0.60] : [0.49];
   enemy.nextShot = 0;
@@ -379,9 +417,12 @@ function startDive(enemy) {
 function enemyFire(enemy) {
   const dx = ship.x - enemy.x;
   const dy = ship.y - enemy.y;
-  const distance = Math.hypot(dx, dy) || 1;
-  const speed = CONFIG.enemyShotSpeed * difficulty();
-  enemyShots.push({ x: enemy.x, y: enemy.y, vx: dx * speed / distance, vy: dy * speed / distance });
+  const dz = ship.z - enemy.z;
+  const speedScale = CONFIG.enemyShotSpeed * difficulty() / (Math.hypot(dx, dy, dz) || 1);
+  enemyShots.push({
+    x: enemy.x, y: enemy.y, z: enemy.z,
+    vx: dx * speedScale, vy: dy * speedScale, vz: dz * speedScale
+  });
   sound(246, 174, 0.10, 0.026, 'sine');
 }
 
@@ -394,8 +435,7 @@ function moveEnemy(enemy, dt) {
   enemy.age += dt * difficulty();
   const target = slot(enemy);
   if (enemy.state === 'formation') {
-    enemy.x = target.x;
-    enemy.y = target.y;
+    setPosition(enemy, target);
     return;
   }
 
@@ -413,23 +453,23 @@ function moveEnemy(enemy, dt) {
     progress = clamp(enemy.age / CONFIG.diveDuration, 0, 1);
     position = cubic(...enemy.path, progress);
     if (progress >= enemy.shotTimes[enemy.nextShot]) {
-      enemy.x = position.x;
-      enemy.y = position.y;
+      setPosition(enemy, position);
       enemyFire(enemy);
       enemy.nextShot++;
     }
     if (progress === 1) {
-      enemy.start = point(clamp(position.x, 22, W - 22), -28);
-      enemy.x = enemy.start.x;
-      enemy.y = enemy.start.y;
+      enemy.start = point(clamp(position.x, 22, W - 22), -28, -enemy.role.altitude);
+      setPosition(enemy, enemy.start);
       enemy.angle = 0;
+      enemy.pitch = 0;
       enemy.age = 0;
       enemy.state = 'returning';
       return;
     }
   } else {
     progress = clamp(enemy.age / CONFIG.returnDuration, 0, 1);
-    position = cubic(enemy.start, point(enemy.start.x, 45), point(target.x, target.y - 65), target, progress);
+    position = cubic(enemy.start, point(enemy.start.x, 45, enemy.start.z),
+      point(target.x, target.y - 65, target.z), target, progress);
     facing = clamp((progress - 0.84) / 0.16, 0, 1);
   }
 
@@ -437,21 +477,22 @@ function moveEnemy(enemy, dt) {
   if (progress === 1) {
     enemy.state = 'formation';
     enemy.angle = 0;
+    enemy.pitch = 0;
   }
 }
 
-function burst(x, y, color, count) {
+function burst({ x, y, z }, color, count) {
   for (let i = 0; i < count; i++) {
     const direction = random(0, TAU);
     const speed = random(32, 260);
     const life = random(0.15, 0.51);
-    particles.push({ x, y, vx: Math.cos(direction) * speed, vy: Math.sin(direction) * speed,
+    particles.push({ x, y, z, vx: Math.cos(direction) * speed, vy: Math.sin(direction) * speed, vz: random(-110, 110),
       life, maxLife: life, color, size: random(1.4, 4.4) });
   }
 }
 
 function collide(a, b, radius) {
-  return (a.x - b.x) ** 2 + (a.y - b.y) ** 2 <= radius ** 2;
+  return (a.x - b.x) ** 2 + (a.y - b.y) ** 2 + (a.z - b.z) ** 2 <= radius ** 2;
 }
 
 function simulate(dt) {
@@ -463,6 +504,7 @@ function simulate(dt) {
   for (const p of particles) {
     p.x += p.vx * dt;
     p.y += p.vy * dt;
+    p.z += p.vz * dt;
     p.life -= dt;
   }
   particles = particles.filter(p => p.life > 0);
@@ -502,12 +544,12 @@ function simulate(dt) {
     enemy.hit = 0.11;
     enemy.health--;
     if (enemy.health > 0) {
-      burst(enemy.x, enemy.y, '#fff4d7', 6);
+      burst(enemy, '#fff4d7', 6);
       sound(380, 245, 0.09, 0.05, 'square');
     } else {
       score += enemy.role.score;
       updateHud();
-      burst(enemy.x, enemy.y, enemy.role.color, 21);
+      burst(enemy, enemy.role.color, 21);
       shake = Math.max(shake, 3.7);
       sound(195, 52, 0.18, 0.074, 'triangle');
     }
@@ -519,9 +561,11 @@ function simulate(dt) {
   for (const bullet of enemyShots) {
     bullet.x += bullet.vx * dt;
     bullet.y += bullet.vy * dt;
+    bullet.z += bullet.vz * dt;
   }
   enemyShots = enemyShots.filter(bullet =>
-    bullet.x > -20 && bullet.x < W + 20 && bullet.y > -20 && bullet.y < H + 20);
+    bullet.x > -20 && bullet.x < W + 20 && bullet.y > -20 && bullet.y < H + 20
+    && bullet.z > FLOOR_ALTITUDE && bullet.z < MAX_ALTITUDE + 35);
 
   const playerHitRadius = CONFIG.shipRadius * CONFIG.hitScale;
   if (enemyShots.some(bullet => collide(ship, bullet, playerHitRadius + 4))
@@ -558,8 +602,7 @@ function segment(a, b) {
 }
 
 function floorSegment(x1, y1, x2, y2) {
-  const floor = -32;
-  segment(project(x1, y1, floor), project(x2, y2, floor));
+  segment(project(x1, y1, FLOOR_ALTITUDE), project(x2, y2, FLOOR_ALTITUDE));
 }
 
 function fieldAlpha(x, y) {
@@ -638,8 +681,10 @@ const ENEMY_MESHES = [
 function modelPoint(actor, pose, [x, y, z]) {
   const across = x * pose.rollCos - z * pose.rollSin;
   const up = x * pose.rollSin + z * pose.rollCos;
-  return project(actor.x + across * pose.yawCos - y * pose.yawSin,
-    actor.y + across * pose.yawSin + y * pose.yawCos, up);
+  const forward = y * pose.pitchCos - up * pose.pitchSin;
+  const height = y * pose.pitchSin + up * pose.pitchCos;
+  return project(actor.x + across * pose.yawCos - forward * pose.yawSin,
+    actor.y + across * pose.yawSin + forward * pose.yawCos, actor.z + height);
 }
 
 function traceMesh(points, paths) {
@@ -651,13 +696,14 @@ function traceMesh(points, paths) {
   ctx.stroke();
 }
 
-function drawModel(actor, mesh, yaw, roll, hue, alpha = 1) {
+function drawModel(actor, mesh, yaw, roll, pitch, hue, alpha = 1) {
   if (alpha <= 0) return;
   const pose = {
     yawCos: Math.cos(yaw), yawSin: Math.sin(yaw),
-    rollCos: Math.cos(roll), rollSin: Math.sin(roll)
+    rollCos: Math.cos(roll), rollSin: Math.sin(roll),
+    pitchCos: Math.cos(pitch), pitchSin: Math.sin(pitch)
   };
-  const center = project(actor.x, actor.y);
+  const center = project(actor.x, actor.y, actor.z);
   const points = mesh.vertices.map(vertex => modelPoint(actor, pose, vertex));
   ctx.save();
   ctx.globalAlpha = alpha;
@@ -678,9 +724,9 @@ function drawModel(actor, mesh, yaw, roll, hue, alpha = 1) {
 function drawEnemy(enemy) {
   const hue = enemy.hit > 0 ? '#ffffff' : enemy.role.color;
   const roll = enemy.state === 'formation' ? 0 : Math.sin(enemy.angle) * 0.48;
-  drawModel(enemy, ENEMY_MESHES[enemy.row], enemy.angle, roll, hue, fieldAlpha(enemy.x, enemy.y));
+  drawModel(enemy, ENEMY_MESHES[enemy.row], enemy.angle, roll, enemy.pitch, hue, fieldAlpha(enemy.x, enemy.y));
   if (enemy.health > 1 && enemy.y > 42 && enemy.x >= 0 && enemy.x <= W) {
-    const beacon = project(enemy.x, enemy.y, 21);
+    const beacon = project(enemy.x, enemy.y, enemy.z + 21);
     ctx.fillStyle = '#fff6bf';
     ctx.fillRect(beacon.x - 1.6, beacon.y - 1.6, 3.2, 3.2);
   }
@@ -689,11 +735,22 @@ function drawEnemy(enemy) {
 function drawShip() {
   const firing = pointer !== null;
   const hue = firing ? '#ffd592' : '#7dfbe5';
-  drawModel(ship, PLAYER_MESH, 0, shipBank, hue);
+  if (Math.abs(ship.z) > 5) {
+    const reference = project(ship.x, ship.y);
+    const center = project(ship.x, ship.y, ship.z);
+    ctx.strokeStyle = '#89bad884';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    segment(reference, center);
+    ctx.moveTo(reference.x + 4, reference.y);
+    ctx.arc(reference.x, reference.y, 4, 0, TAU);
+    ctx.stroke();
+  }
+  drawModel(ship, PLAYER_MESH, 0, shipBank, 0, hue);
   const exhaust = (firing ? 26 : 20) + Math.sin(spaceTime * 54) * 2;
-  const left = project(ship.x - 4, ship.y + 14);
-  const right = project(ship.x + 4, ship.y + 14);
-  const tip = project(ship.x, ship.y + exhaust);
+  const left = project(ship.x - 4, ship.y + 14, ship.z);
+  const right = project(ship.x + 4, ship.y + 14, ship.z);
+  const tip = project(ship.x, ship.y + exhaust, ship.z);
   ctx.strokeStyle = hue;
   ctx.lineWidth = 1;
   ctx.beginPath();
@@ -702,7 +759,7 @@ function drawShip() {
   ctx.stroke();
 
   if (muzzle > 0) {
-    const nose = project(ship.x, ship.y - 19);
+    const nose = project(ship.x, ship.y - 19, ship.z);
     ctx.globalAlpha = muzzle / 0.065;
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(nose.x - 2, nose.y - 3, 4, 6);
@@ -721,16 +778,16 @@ function draw() {
   ctx.strokeStyle = '#c7ffff';
   for (const shot of shots) {
     ctx.globalAlpha = fieldAlpha(shot.x, shot.y);
-    ctx.lineWidth = 3.4 * project(shot.x, shot.y).scale;
+    ctx.lineWidth = 3.4 * project(shot.x, shot.y, shot.z).scale;
     ctx.beginPath();
-    segment(project(shot.x, shot.y - 9), project(shot.x, shot.y + 9));
+    segment(project(shot.x, shot.y - 9, shot.z), project(shot.x, shot.y + 9, shot.z));
     ctx.stroke();
   }
   ctx.shadowColor = '#ff567f';
   ctx.fillStyle = '#ff8fa6';
   ctx.strokeStyle = '#ffe0e3';
   for (const bullet of enemyShots) {
-    const p = project(bullet.x, bullet.y);
+    const p = project(bullet.x, bullet.y, bullet.z);
     ctx.globalAlpha = fieldAlpha(bullet.x, bullet.y);
     ctx.lineWidth = 1.5 * p.scale;
     ctx.beginPath();
@@ -741,17 +798,17 @@ function draw() {
   ctx.globalAlpha = 1;
   ctx.shadowBlur = 0;
 
-  const visibleEnemies = enemies.filter(enemy => enemy.state !== 'waiting').sort((a, b) => a.y - b.y);
-  for (const enemy of visibleEnemies) {
-    if (enemy.y <= ship.y) drawEnemy(enemy);
-  }
-  if (mode !== 'over') drawShip();
-  for (const enemy of visibleEnemies) {
-    if (enemy.y > ship.y) drawEnemy(enemy);
+  const actors = enemies.filter(enemy => enemy.state !== 'waiting')
+    .map(enemy => ({ enemy, scale: project(enemy.x, enemy.y, enemy.z).scale }));
+  if (mode !== 'over') actors.push({ scale: project(ship.x, ship.y, ship.z).scale });
+  actors.sort((a, b) => a.scale - b.scale);
+  for (const actor of actors) {
+    if (actor.enemy) drawEnemy(actor.enemy);
+    else drawShip();
   }
 
   for (const p of particles) {
-    const fragment = project(p.x, p.y);
+    const fragment = project(p.x, p.y, p.z);
     ctx.globalAlpha = p.life / p.maxLife * fieldAlpha(p.x, p.y);
     ctx.fillStyle = p.color;
     const size = p.size * fragment.scale;
