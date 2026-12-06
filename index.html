@@ -124,7 +124,7 @@ const CONFIG = {
   enemyDetour: { lookahead: 0.34, clearance: 6, response: 11 },
   groundScrollSpeed: 95,
   rotor: {
-    coreRadius: 28, tileSize: 42, tileGap: 4, tilesPerFace: 12,
+    coreRadius: 28, bladeSize: 21, bladePitch: 46, bladeHalfDepth: 1.5, tilesPerFace: 12,
     rotationSpeed: 0.9, tileScore: 100
   },
   groundEnemy: {
@@ -768,10 +768,10 @@ function shotEntryY(fromY, toY, targetY, halfDepth) {
 }
 
 function createRotor() {
-  const { tileSize, tileGap, tilesPerFace } = CONFIG.rotor;
+  const { bladePitch, tilesPerFace } = CONFIG.rotor;
   const body = {
     frontY: -18, angle: Math.PI / 16,
-    length: (tileSize + tileGap) * tilesPerFace - tileGap,
+    length: bladePitch * tilesPerFace,
     faces: Array.from({ length: 8 }, () => ({
       tiles: Array.from({ length: tilesPerFace }, () => ({ alive: true }))
     }))
@@ -781,19 +781,27 @@ function createRotor() {
 }
 
 function positionRotorFaces(body) {
-  const { coreRadius, tileSize, tileGap } = CONFIG.rotor;
-  const shellRadius = (tileSize + tileGap) / (2 * Math.sin(Math.PI / 8));
-  const inset = tileGap / (2 * (tileSize + tileGap));
+  const { coreRadius, bladeSize } = CONFIG.rotor;
+  const root = coreRadius * Math.cos(Math.PI / 8);
+  const halfWidth = bladeSize / 2;
   const vertices = body.faces.map((_, face) => {
     const angle = body.angle + face * Math.PI / 4;
     return { cos: Math.cos(angle), sin: Math.sin(angle) };
   });
   body.core = vertices.map(v => ({ x: W / 2 + v.cos * coreRadius, z: v.sin * coreRadius }));
   for (let i = 0; i < body.faces.length; i++) {
-    const a = vertices[i];
-    const b = vertices[(i + 1) % vertices.length];
-    const at = t => ({ x: W / 2 + mix(a.cos, b.cos, t) * shellRadius, z: mix(a.sin, b.sin, t) * shellRadius });
-    body.faces[i].edge = [at(inset), at(1 - inset)];
+    // Each blade is a square in XZ that extends out from its core face.
+    const angle = body.angle + (i + 0.5) * Math.PI / 4;
+    const cos = Math.cos(angle);
+    const sin = Math.sin(angle);
+    const at = (radius, across) => ({
+      x: W / 2 + radius * cos - across * sin,
+      z: radius * sin + across * cos
+    });
+    body.faces[i].blade = [
+      at(root, -halfWidth), at(root + bladeSize, -halfWidth),
+      at(root + bladeSize, halfWidth), at(root, halfWidth)
+    ];
   }
 }
 
@@ -806,8 +814,7 @@ function updateRotor(dt) {
 }
 
 function tileY(body, index) {
-  const { tileSize, tileGap } = CONFIG.rotor;
-  return body.frontY - index * (tileSize + tileGap) - tileSize / 2;
+  return body.frontY - (index + 0.5) * CONFIG.rotor.bladePitch;
 }
 
 // Intersect a rotating face with the actor's flight plane before testing X and Y.
@@ -818,8 +825,8 @@ function edgeAtHeight(a, b, z) {
   return [x, x];
 }
 
-function coreAtHeight(body, z) {
-  const sides = body.core.map((a, i) => edgeAtHeight(a, body.core[(i + 1) % body.core.length], z)).filter(Boolean);
+function polygonAtHeight(vertices, z) {
+  const sides = vertices.map((a, i) => edgeAtHeight(a, vertices[(i + 1) % vertices.length], z)).filter(Boolean);
   return sides.length ? [Math.min(...sides.map(side => side[0])), Math.max(...sides.map(side => side[1]))] : null;
 }
 
@@ -829,16 +836,16 @@ function withinX(section, x, padding) {
 
 function rotorShotHit(body, shot, nextY) {
   const padding = CONFIG.shotHalfSpread + 2;
-  const halfTile = CONFIG.rotor.tileSize / 2;
+  const halfTile = CONFIG.rotor.bladeHalfDepth;
   let hit = null;
   let nearestY = -Infinity;
-  if (withinX(coreAtHeight(body, shot.z), shot.x, padding)) {
+  if (withinX(polygonAtHeight(body.core, shot.z), shot.x, padding)) {
     nearestY = shotEntryY(shot.y, nextY, body.frontY - body.length / 2, body.length / 2);
     if (nearestY !== -Infinity) hit = { y: nearestY };
   }
 
   for (const face of body.faces) {
-    if (!withinX(edgeAtHeight(...face.edge, shot.z), shot.x, padding)) continue;
+    if (!withinX(polygonAtHeight(face.blade, shot.z), shot.x, padding)) continue;
     for (const [index, tile] of face.tiles.entries()) {
       if (!tile.alive) continue;
       const y = shotEntryY(shot.y, nextY, tileY(body, index), halfTile);
@@ -853,10 +860,10 @@ function rotorShotHit(body, shot, nextY) {
 
 function rotorHitsShip(body, actor, padding) {
   if (actor.y < body.frontY - body.length - padding || actor.y > body.frontY + padding) return false;
-  if (withinX(coreAtHeight(body, actor.z), actor.x, padding)) return true;
-  const reach = CONFIG.rotor.tileSize / 2 + padding;
+  if (withinX(polygonAtHeight(body.core, actor.z), actor.x, padding)) return true;
+  const reach = CONFIG.rotor.bladeHalfDepth + padding;
   return body.faces.some(face =>
-    withinX(edgeAtHeight(...face.edge, actor.z), actor.x, padding)
+    withinX(polygonAtHeight(face.blade, actor.z), actor.x, padding)
     && face.tiles.some((tile, index) => tile.alive && Math.abs(actor.y - tileY(body, index)) <= reach));
 }
 
@@ -1285,19 +1292,14 @@ function drawRotor(body) {
     for (let i = 0; i < ring.length; i++) strokeWire(ring[i], ring[(i + 1) % ring.length]);
   }
 
-  const half = CONFIG.rotor.tileSize / 2;
   ctx.lineWidth = 1.3;
   for (const face of body.faces) {
-    const [a, b] = face.edge;
     for (const [index, tile] of face.tiles.entries()) {
       if (!tile.alive) continue;
       const y = tileY(body, index);
-      if (y + half < 0 || y - half > H + 60) continue;
-      ctx.globalAlpha = fieldAlpha(W / 2, y + half);
-      const corners = [
-        project(a.x, y - half, a.z), project(b.x, y - half, b.z),
-        project(b.x, y + half, b.z), project(a.x, y + half, a.z)
-      ];
+      if (y < 0 || y > H + 60) continue;
+      ctx.globalAlpha = fieldAlpha(W / 2, y);
+      const corners = face.blade.map(p => project(p.x, y, p.z));
       for (let i = 0; i < corners.length; i++) strokeWire(corners[i], corners[(i + 1) % corners.length]);
     }
   }
