@@ -123,6 +123,10 @@ const CONFIG = {
   enemyShotSpeed: 310,
   enemyDetour: { lookahead: 0.34, clearance: 6, response: 11 },
   groundScrollSpeed: 95,
+  rotor: {
+    coreRadius: 28, tileSize: 42, tileGap: 4, tilesPerFace: 12,
+    rotationSpeed: 0.9, tileScore: 100
+  },
   groundEnemy: {
     contactRadius: 27, minZ: -50, maxZ: 50, spawnY: -55, firstSpawn: 0.8, minInterval: 2.4, maxInterval: 4.2,
     contactColor: '#ffe0ab'
@@ -168,6 +172,7 @@ let groundSpawnTimer = 0;
 let attackTimer = 0;
 let wave = 'formation';
 let patrol = [];
+let rotor = null;
 let clearTimer = 0;
 let shotTimer = 0;
 let spaceTime = 0;
@@ -263,12 +268,13 @@ function beginStage() {
   groundSpawnTimer = CONFIG.groundEnemy.firstSpawn;
   groundEnemies = [];
   shotTimer = 0;
-  wave = ['formation', 'patrol', 'scatter'][(stage - 1) % 3];
+  wave = ['formation', 'patrol', 'scatter', 'rotor'][(stage - 1) % 4];
+  rotor = wave === 'rotor' ? createRotor() : null;
   patrol = wave === 'patrol' ? buildPatrol() : [];
   attackTimer = wave === 'formation' ? diveInterval() : 0;
   shots = [];
   enemyShots = [];
-  enemies = Array.from({ length: CONFIG.depthRows }, (_, row) =>
+  enemies = rotor ? [] : Array.from({ length: CONFIG.depthRows }, (_, row) =>
     Array.from({ length: CONFIG.columns }, (_, column) => {
       const side = column < CONFIG.columns / 2 ? -1 : 1;
       const columnsOnSide = side < 0 ? Math.ceil(CONFIG.columns / 2) : Math.floor(CONFIG.columns / 2);
@@ -446,7 +452,7 @@ function startEntry(enemy, dt) {
     [p(253, 63, 72), p(103, 48, 104), p(-201, 112, -60), p(-140, 304, -35), p(-79, 496, -10), p(173, 332, 98)],
     [p(141, -38, -25), p(155, 133, 105), p(32, 159, 108), p(-84, 279, 22), p(-200, 399, -64), p(104, 470, -75)]
   ];
-  const cycle = Math.floor((stage - 1) / 3);
+  const cycle = Math.floor((stage - 1) / 4);
   enemy.path = layouts[(stage - 1 + cycle) % layouts.length];
   if (wave === 'scatter') {
     enemy.arrival = point(random(35, W - 35), random(135, 410), flightAltitude(random(-55, 55)));
@@ -473,7 +479,7 @@ function buildPatrol() {
     [[99, 81], [179, 166], [145, 287], [65, 279], [37, 426], [155, 475], [185, 346], [48, 186]],
     [[76, 92], [174, 148], [166, 281], [113, 425], [43, 462], [34, 295], [75, 205]]
   ];
-  const knots = routes[Math.floor((stage - 1) / 3) % routes.length].map(([x, y]) => point(x, y));
+  const knots = routes[Math.floor((stage - 1) / 4) % routes.length].map(([x, y]) => point(x, y));
   const at = index => knots[(index + knots.length) % knots.length];
   return knots.map((a, i) => {
     const d = at(i + 1);
@@ -761,6 +767,99 @@ function shotEntryY(fromY, toY, targetY, halfDepth) {
   return Math.min(fromY, targetY + halfDepth);
 }
 
+function createRotor() {
+  const { tileSize, tileGap, tilesPerFace } = CONFIG.rotor;
+  const body = {
+    frontY: -18, angle: Math.PI / 16,
+    length: (tileSize + tileGap) * tilesPerFace - tileGap,
+    faces: Array.from({ length: 8 }, () => ({
+      tiles: Array.from({ length: tilesPerFace }, () => ({ alive: true }))
+    }))
+  };
+  positionRotorFaces(body);
+  return body;
+}
+
+function positionRotorFaces(body) {
+  const { coreRadius, tileSize, tileGap } = CONFIG.rotor;
+  const shellRadius = (tileSize + tileGap) / (2 * Math.sin(Math.PI / 8));
+  const inset = tileGap / (2 * (tileSize + tileGap));
+  const vertices = body.faces.map((_, face) => {
+    const angle = body.angle + face * Math.PI / 4;
+    return { cos: Math.cos(angle), sin: Math.sin(angle) };
+  });
+  body.core = vertices.map(v => ({ x: W / 2 + v.cos * coreRadius, z: v.sin * coreRadius }));
+  for (let i = 0; i < body.faces.length; i++) {
+    const a = vertices[i];
+    const b = vertices[(i + 1) % vertices.length];
+    const at = t => ({ x: W / 2 + mix(a.cos, b.cos, t) * shellRadius, z: mix(a.sin, b.sin, t) * shellRadius });
+    body.faces[i].edge = [at(inset), at(1 - inset)];
+  }
+}
+
+function updateRotor(dt) {
+  const scroll = CONFIG.groundScrollSpeed * dt;
+  groundDistance += scroll;
+  rotor.frontY += scroll;
+  rotor.angle = (rotor.angle + CONFIG.rotor.rotationSpeed * dt) % TAU;
+  positionRotorFaces(rotor);
+}
+
+function tileY(body, index) {
+  const { tileSize, tileGap } = CONFIG.rotor;
+  return body.frontY - index * (tileSize + tileGap) - tileSize / 2;
+}
+
+// Intersect a rotating face with the actor's flight plane before testing X and Y.
+function edgeAtHeight(a, b, z) {
+  if (z < Math.min(a.z, b.z) || z > Math.max(a.z, b.z)) return null;
+  if (a.z === b.z) return [Math.min(a.x, b.x), Math.max(a.x, b.x)];
+  const x = mix(a.x, b.x, (z - a.z) / (b.z - a.z));
+  return [x, x];
+}
+
+function coreAtHeight(body, z) {
+  const sides = body.core.map((a, i) => edgeAtHeight(a, body.core[(i + 1) % body.core.length], z)).filter(Boolean);
+  return sides.length ? [Math.min(...sides.map(side => side[0])), Math.max(...sides.map(side => side[1]))] : null;
+}
+
+function withinX(section, x, padding) {
+  return section && x >= section[0] - padding && x <= section[1] + padding;
+}
+
+function rotorShotHit(body, shot, nextY) {
+  const padding = CONFIG.shotHalfSpread + 2;
+  const halfTile = CONFIG.rotor.tileSize / 2;
+  let hit = null;
+  let nearestY = -Infinity;
+  if (withinX(coreAtHeight(body, shot.z), shot.x, padding)) {
+    nearestY = shotEntryY(shot.y, nextY, body.frontY - body.length / 2, body.length / 2);
+    if (nearestY !== -Infinity) hit = { y: nearestY };
+  }
+
+  for (const face of body.faces) {
+    if (!withinX(edgeAtHeight(...face.edge, shot.z), shot.x, padding)) continue;
+    for (const [index, tile] of face.tiles.entries()) {
+      if (!tile.alive) continue;
+      const y = shotEntryY(shot.y, nextY, tileY(body, index), halfTile);
+      if (y > nearestY) {
+        nearestY = y;
+        hit = { y, tile };
+      }
+    }
+  }
+  return hit;
+}
+
+function rotorHitsShip(body, actor, padding) {
+  if (actor.y < body.frontY - body.length - padding || actor.y > body.frontY + padding) return false;
+  if (withinX(coreAtHeight(body, actor.z), actor.x, padding)) return true;
+  const reach = CONFIG.rotor.tileSize / 2 + padding;
+  return body.faces.some(face =>
+    withinX(edgeAtHeight(...face.edge, actor.z), actor.x, padding)
+    && face.tiles.some((tile, index) => tile.alive && Math.abs(actor.y - tileY(body, index)) <= reach));
+}
+
 function firstShotHit(shot, nextY) {
   let hit = null;
   let nearestY = -Infinity;
@@ -813,18 +912,29 @@ function simulate(dt) {
   }
   if (mode !== 'playing') return;
   stageTime += dt;
-  updateGroundEnemies(dt);
-
-  for (const enemy of enemies) moveEnemy(enemy, dt);
-  updateWaveAttack(dt);
+  if (rotor) updateRotor(dt);
+  else {
+    updateGroundEnemies(dt);
+    for (const enemy of enemies) moveEnemy(enemy, dt);
+    updateWaveAttack(dt);
+  }
 
   shotTimer = Math.max(0, shotTimer - dt);
   for (const shot of shots) {
     const nextY = shot.y - CONFIG.shotSpeed * dt;
-    const hit = firstShotHit(shot, nextY);
+    const hit = rotor ? rotorShotHit(rotor, shot, nextY) : firstShotHit(shot, nextY);
     shot.y = hit ? hit.y : nextY;
     if (!hit) continue;
     shot.spent = true;
+    if (rotor) {
+      if (hit.tile) {
+        hit.tile.alive = false;
+        score += CONFIG.rotor.tileScore;
+        updateHud();
+      }
+      burst(shot, '#dcdcdc', hit.tile ? 13 : 3);
+      continue;
+    }
     if (hit.obstacle) {
       burst(shot, hit.obstacle.role.contactColor, 5);
       continue;
@@ -860,9 +970,10 @@ function simulate(dt) {
   if (enemyShots.some(bullet => collide(ship, bullet, playerHitRadius + 4, CONFIG.enemyShotAltitudeTolerance))
     || enemies.some(enemy => enemy.state !== 'waiting'
       && collide(ship, enemy, playerHitRadius + CONFIG.enemyRadius * CONFIG.hitScale, CONFIG.shipAltitudeTolerance))
-    || groundEnemies.some(enemy => hitsGround(ship, enemy, playerHitRadius))) {
+    || groundEnemies.some(enemy => hitsGround(ship, enemy, playerHitRadius))
+    || (rotor && rotorHitsShip(rotor, ship, playerHitRadius))) {
     lose();
-  } else if (enemies.length === 0) {
+  } else if (rotor ? rotor.frontY - rotor.length > H + 40 : enemies.length === 0) {
     clearStage();
   }
 }
@@ -1152,11 +1263,53 @@ function drawGroundEnemy(enemy) {
   ctx.restore();
 }
 
+function drawRotor(body) {
+  const front = body.frontY;
+  const rear = front - body.length;
+  if (front < 0 || rear > H + 40) return;
+  const farY = Math.max(0, rear);
+  const nearY = Math.min(H + 60, front);
+
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineWidth = 1.6;
+  ctx.globalAlpha = 0.85;
+  const ends = [farY, nearY].map(y => body.core.map(p => project(p.x, y, p.z)));
+  for (let i = 0; i < body.core.length; i++) {
+    strokeWire(ends[0][i], ends[1][i]);
+  }
+  // Draw the actual end caps only when they have entered the view.
+  for (const [y, ring] of [[rear, ends[0]], [front, ends[1]]]) {
+    if (y < 0 || y > H + 60) continue;
+    ctx.globalAlpha = fieldAlpha(W / 2, y);
+    for (let i = 0; i < ring.length; i++) strokeWire(ring[i], ring[(i + 1) % ring.length]);
+  }
+
+  const half = CONFIG.rotor.tileSize / 2;
+  ctx.lineWidth = 1.3;
+  for (const face of body.faces) {
+    const [a, b] = face.edge;
+    for (const [index, tile] of face.tiles.entries()) {
+      if (!tile.alive) continue;
+      const y = tileY(body, index);
+      if (y + half < 0 || y - half > H + 60) continue;
+      ctx.globalAlpha = fieldAlpha(W / 2, y + half);
+      const corners = [
+        project(a.x, y - half, a.z), project(b.x, y - half, b.z),
+        project(b.x, y + half, b.z), project(a.x, y + half, a.z)
+      ];
+      for (let i = 0; i < corners.length; i++) strokeWire(corners[i], corners[(i + 1) % corners.length]);
+    }
+  }
+  ctx.restore();
+}
+
 function draw() {
   backdrop();
   ctx.save();
   if (shake > 0) ctx.translate(random(-shake, shake), random(-shake, shake));
   for (const enemy of groundEnemies) drawGroundEnemy(enemy);
+  if (rotor) drawRotor(rotor);
 
   ctx.lineCap = 'round';
   ctx.shadowBlur = 9;
