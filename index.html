@@ -117,8 +117,8 @@ const CONFIG = {
   enemyShotSpeed: 310,
   groundScrollSpeed: 95,
   groundEnemy: {
-    radius: 27, height: 56, spawnY: -55, firstSpawn: 0.8, minInterval: 2.4, maxInterval: 4.2,
-    health: 1, score: 250, color: '#ff806f', contactColor: '#ffe0ab'
+    radius: 27, minZ: -50, maxZ: 50, spawnY: -55, firstSpawn: 0.8, minInterval: 2.4, maxInterval: 4.2,
+    color: '#ff806f', contactColor: '#ffe0ab'
   },
   speedStep: 0.075,
   clearDuration: 1.5
@@ -538,18 +538,14 @@ function groundZ() {
 }
 
 function groundSectionHeight(z) {
-  const floor = groundZ();
-  return z >= floor && z <= floor + CONFIG.groundEnemy.height;
+  return z >= CONFIG.groundEnemy.minZ && z <= CONFIG.groundEnemy.maxZ;
 }
 
 function updateGroundEnemies(dt) {
   const scroll = CONFIG.groundScrollSpeed * dt;
   groundDistance += scroll;
   groundSpawnTimer -= dt;
-  for (const enemy of groundEnemies) {
-    enemy.y += scroll;
-    enemy.hit = Math.max(0, enemy.hit - dt);
-  }
+  for (const enemy of groundEnemies) enemy.y += scroll;
   groundEnemies = groundEnemies.filter(enemy => enemy.y - enemy.role.radius <= H + 40);
 
   if (groundSpawnTimer <= 0) {
@@ -557,14 +553,14 @@ function updateGroundEnemies(dt) {
     const margin = role.radius + 15;
     groundEnemies.push({
       ...point(random(margin, W - margin), role.spawnY),
-      role, health: role.health, hit: 0
+      role
     });
     groundSpawnTimer += random(role.minInterval, role.maxInterval);
   }
 }
 
-function hitsGround(actor, enemy, radius = 0, halfWidth = 0) {
-  const dx = Math.max(0, Math.abs(actor.x - enemy.x) - halfWidth);
+function hitsGround(actor, enemy, radius = 0) {
+  const dx = Math.abs(actor.x - enemy.x);
   const dy = Math.abs(actor.y - enemy.y);
   // The symmetric hexagon has one pair of edges parallel to the ground's X axis.
   const corner = enemy.role.radius;
@@ -616,11 +612,9 @@ function simulate(dt) {
   shotTimer = Math.max(0, shotTimer - dt);
   for (const shot of shots) {
     shot.y -= CONFIG.shotSpeed * dt;
-    const airTarget = enemies.find(e => e.health > 0 && e.state !== 'waiting'
+    const enemy = enemies.find(e => e.health > 0 && e.state !== 'waiting'
       && collide(shot, e, CONFIG.enemyRadius * CONFIG.hitScale + 2,
         CONFIG.playerShotAltitudeTolerance, CONFIG.shotHalfSpread));
-    const groundTarget = groundEnemies.find(e => e.health > 0 && hitsGround(shot, e, 2, CONFIG.shotHalfSpread));
-    const enemy = groundTarget && (!airTarget || groundTarget.y > airTarget.y) ? groundTarget : airTarget;
     if (!enemy) continue;
     shot.spent = true;
     enemy.hit = 0.11;
@@ -639,7 +633,6 @@ function simulate(dt) {
   shots = shots.filter(shot => !shot.spent && shot.y > -18);
   if (shotTimer <= 0) fireNow();
   enemies = enemies.filter(enemy => enemy.health > 0);
-  groundEnemies = groundEnemies.filter(enemy => enemy.health > 0);
 
   for (const bullet of enemyShots) {
     bullet.x += bullet.vx * dt;
@@ -891,8 +884,8 @@ function strokeRing(ring) {
 function drawGroundEnemy(enemy) {
   const alpha = fieldAlpha(enemy.x, enemy.y);
   if (alpha <= 0) return;
-  const floor = groundZ();
-  const topZ = floor + enemy.role.height;
+  const floor = enemy.role.minZ;
+  const topZ = enemy.role.maxZ;
   const base = groundRing(enemy, floor);
   const top = groundRing(enemy, topZ);
   const size = project(enemy.x, enemy.y, floor).scale;
@@ -909,8 +902,7 @@ function drawGroundEnemy(enemy) {
 
   ctx.globalAlpha = alpha;
   ctx.lineWidth = 1.55 * size;
-  const topColor = enemy.hit > 0 ? '#ffffff' : enemy.role.color;
-  ctx.strokeStyle = altitudeColor(topColor, topZ);
+  ctx.strokeStyle = altitudeColor(enemy.role.color, topZ);
   strokeRing(top);
 
   if (groundSectionHeight(ship.z)) {
