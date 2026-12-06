@@ -99,7 +99,7 @@ const CONFIG = {
   shotSpeed: 950,
   maxShots: 8,
   columns: 6,
-  depthRows: 4,
+  depthRows: 2,
   altitudeLayers: [
     { altitude: 75, health: 2, score: 300, color: '#ffb36e' },
     { altitude: 0, health: 1, score: 200, color: '#db91ff' },
@@ -115,6 +115,9 @@ const CONFIG = {
   entryDuration: 2.2,
   diveInterval: 2.7,
   minDiveInterval: 0.95,
+  patrolPeriod: 6.6,
+  patrolShotInterval: 1.55,
+  scatterShotInterval: 0.85,
   diveDuration: 1.82,
   returnDuration: 0.9,
   enemyShotSpeed: 310,
@@ -162,7 +165,9 @@ let score = 0;
 let stageTime = 0;
 let groundDistance = 0;
 let groundSpawnTimer = 0;
-let diveTimer = 0;
+let attackTimer = 0;
+let wave = 'formation';
+let patrol = [];
 let clearTimer = 0;
 let shotTimer = 0;
 let spaceTime = 0;
@@ -258,7 +263,9 @@ function beginStage() {
   groundSpawnTimer = CONFIG.groundEnemy.firstSpawn;
   groundEnemies = [];
   shotTimer = 0;
-  diveTimer = diveInterval();
+  wave = ['formation', 'patrol', 'scatter'][(stage - 1) % 3];
+  patrol = wave === 'patrol' ? buildPatrol() : [];
+  attackTimer = wave === 'formation' ? diveInterval() : 0;
   shots = [];
   enemyShots = [];
   enemies = Array.from({ length: CONFIG.depthRows }, (_, row) =>
@@ -439,11 +446,72 @@ function startEntry(enemy, dt) {
     [p(253, 63, 72), p(103, 48, 104), p(-201, 112, -60), p(-140, 304, -35), p(-79, 496, -10), p(173, 332, 98)],
     [p(141, -38, -25), p(155, 133, 105), p(32, 159, 108), p(-84, 279, 22), p(-200, 399, -64), p(104, 470, -75)]
   ];
-  enemy.path = layouts[(stage - 1) % layouts.length];
+  const cycle = Math.floor((stage - 1) / 3);
+  enemy.path = layouts[(stage - 1 + cycle) % layouts.length];
+  if (wave === 'scatter') {
+    enemy.arrival = point(random(35, W - 35), random(135, 410), flightAltitude(random(-55, 55)));
+    const knot = point(random(65, W - 65), random(185, 365), flightAltitude(random(-50, 50)));
+    const tangentX = -enemy.side * random(15, 55);
+    const tangentY = random(-45, 55);
+    enemy.path = [
+      p(258, random(35, 210), -35), p(170, random(55, 430), 65),
+      point(knot.x - tangentX, knot.y - tangentY, knot.z), knot,
+      point(knot.x + tangentX, knot.y + tangentY, knot.z),
+      point(random(38, W - 38), random(180, 460), flightAltitude(random(-62, 62)))
+    ];
+  }
   enemy.age = 0;
   enemy.state = 'entering';
   placeFlyingEnemy(enemy, enemy.path[0], dt);
   enemy.angle = Math.atan2(enemy.path[0].x - enemy.path[1].x, enemy.path[1].y - enemy.path[0].y);
+}
+
+// Closed Catmull-Rom routes converted to the same Bézier representation used by entry flights.
+function buildPatrol() {
+  const routes = [
+    [[128, 104], [186, 189], [152, 373], [65, 476], [29, 346], [42, 168]],
+    [[99, 81], [179, 166], [145, 287], [65, 279], [37, 426], [155, 475], [185, 346], [48, 186]],
+    [[76, 92], [174, 148], [166, 281], [113, 425], [43, 462], [34, 295], [75, 205]]
+  ];
+  const knots = routes[Math.floor((stage - 1) / 3) % routes.length].map(([x, y]) => point(x, y));
+  const at = index => knots[(index + knots.length) % knots.length];
+  return knots.map((a, i) => {
+    const d = at(i + 1);
+    const before = at(i - 1);
+    const after = at(i + 2);
+    return [
+      a, point(a.x + (d.x - before.x) / 6, a.y + (d.y - before.y) / 6),
+      point(d.x - (after.x - a.x) / 6, d.y - (after.y - a.y) / 6), d
+    ];
+  });
+}
+
+function patrolPosition(enemy) {
+  const phase = stageTime * difficulty() / CONFIG.patrolPeriod - enemy.delay * 0.43
+    + (enemy.side === 1 ? 0.5 : 0);
+  const section = (phase - Math.floor(phase)) * patrol.length;
+  const index = Math.floor(section);
+  const p = cubic(...patrol[index], section - index);
+  return {
+    ...p, x: W / 2 + p.x * enemy.side, dx: p.dx * enemy.side,
+    z: flightAltitude(enemy.role.altitude * 0.55)
+  };
+}
+
+function startScatterRun(enemy, tangent) {
+  const length = Math.hypot(tangent.dx, tangent.dy) || 1;
+  const start = point(enemy.x, enemy.y, enemy.z);
+  enemy.path = [
+    start,
+    point(clamp(start.x + tangent.dx * 82 / length, 18, W - 18),
+      clamp(start.y + tangent.dy * 82 / length, 50, 455), start.z),
+    point(random(24, W - 24), random(555, 750), flightAltitude(random(-75, 75))),
+    point(random(28, W - 28), random(110, 285), flightAltitude(random(-60, 60)))
+  ];
+  enemy.runDuration = random(3.5, 6.2);
+  enemy.age = 0;
+  enemy.detourX = 0;
+  enemy.state = 'scattering';
 }
 
 function startDive(enemy) {
@@ -481,9 +549,19 @@ function moveEnemy(enemy, dt) {
     return;
   }
   enemy.age += dt * difficulty();
-  const target = slot(enemy);
   if (enemy.state === 'formation') {
-    placeFlyingEnemy(enemy, target, dt);
+    placeFlyingEnemy(enemy, slot(enemy), dt);
+    return;
+  }
+  if (enemy.state === 'patrolling') {
+    follow(enemy, patrolPosition(enemy), dt);
+    return;
+  }
+  if (enemy.state === 'scattering') {
+    const progress = Math.min(enemy.age / enemy.runDuration, 1);
+    const position = cubic(...enemy.path, progress);
+    follow(enemy, position, dt);
+    if (progress === 1) startScatterRun(enemy, position);
     return;
   }
 
@@ -493,10 +571,17 @@ function moveEnemy(enemy, dt) {
   if (enemy.state === 'entering') {
     progress = clamp(enemy.age / CONFIG.entryDuration, 0, 1);
     const [a, b, c, d, e, f] = enemy.path;
+    const target = wave === 'patrol' ? patrolPosition(enemy)
+      : wave === 'scatter' ? enemy.arrival : slot(enemy);
     position = progress < 0.5
       ? cubic(a, b, c, d, progress * 2)
       : cubic(d, e, f, target, progress * 2 - 1);
-    facing = clamp((progress - 0.82) / 0.18, 0, 1);
+    if (wave === 'formation') facing = clamp((progress - 0.82) / 0.18, 0, 1);
+    if (wave === 'patrol' && progress > 0.8) {
+      const blend = (progress - 0.8) * 5;
+      position.dx = mix(position.dx, target.dx, blend);
+      position.dy = mix(position.dy, target.dy, blend);
+    }
   } else if (enemy.state === 'diving') {
     progress = clamp(enemy.age / CONFIG.diveDuration, 0, 1);
     position = cubic(...enemy.path, progress);
@@ -513,6 +598,7 @@ function moveEnemy(enemy, dt) {
     }
   } else {
     progress = clamp(enemy.age / CONFIG.returnDuration, 0, 1);
+    const target = slot(enemy);
     position = cubic(enemy.start, point(enemy.start.x, 45, enemy.start.z),
       point(target.x, target.y - 65, target.z), target, progress);
     facing = clamp((progress - 0.84) / 0.16, 0, 1);
@@ -524,10 +610,39 @@ function moveEnemy(enemy, dt) {
     enemy.nextShot++;
   }
   if (progress === 1) {
-    enemy.state = 'formation';
-    enemy.angle = 0;
-    enemy.pitch = 0;
+    if (wave === 'patrol') enemy.state = 'patrolling';
+    else if (wave === 'scatter') startScatterRun(enemy, position);
+    else {
+      enemy.state = 'formation';
+      enemy.angle = 0;
+      enemy.pitch = 0;
+    }
   }
+}
+
+function updateWaveAttack(dt) {
+  if (wave === 'formation') {
+    if (enemies.some(enemy => enemy.state === 'waiting' || enemy.state === 'entering')) return;
+    attackTimer -= dt;
+    if (attackTimer > 0) return;
+    const group = enemies.filter(enemy => enemy.state === 'formation');
+    const count = Math.min(group.length, Math.random() < Math.min(0.32 + stage * 0.055, 0.8) ? 2 : 1);
+    for (let i = 0; i < count; i++) {
+      startDive(group.splice(Math.floor(Math.random() * group.length), 1)[0]);
+    }
+    attackTimer = diveInterval();
+    return;
+  }
+
+  attackTimer -= dt;
+  if (attackTimer > 0) return;
+  const attackers = enemies.filter(enemy => enemy.y > 150 && enemy.y < ship.y - 55 &&
+    (enemy.state === 'patrolling' || (enemy.state === 'scattering' &&
+      enemy.age > enemy.runDuration * 0.26 && enemy.age < enemy.runDuration * 0.76)));
+  if (!attackers.length) return;
+  enemyFire(attackers[Math.floor(Math.random() * attackers.length)]);
+  const interval = wave === 'patrol' ? CONFIG.patrolShotInterval : CONFIG.scatterShotInterval;
+  attackTimer = interval * random(0.8, 1.25) / Math.sqrt(difficulty());
 }
 
 function burst({ x, y, z }, color, count) {
@@ -701,18 +816,7 @@ function simulate(dt) {
   updateGroundEnemies(dt);
 
   for (const enemy of enemies) moveEnemy(enemy, dt);
-  const isEntering = enemies.some(enemy => enemy.state === 'waiting' || enemy.state === 'entering');
-  if (!isEntering) {
-    diveTimer -= dt;
-    if (diveTimer <= 0) {
-      const group = enemies.filter(enemy => enemy.state === 'formation');
-      const count = Math.min(group.length, Math.random() < Math.min(0.32 + stage * 0.055, 0.8) ? 2 : 1);
-      for (let i = 0; i < count; i++) {
-        startDive(group.splice(Math.floor(Math.random() * group.length), 1)[0]);
-      }
-      diveTimer = diveInterval();
-    }
-  }
+  updateWaveAttack(dt);
 
   shotTimer = Math.max(0, shotTimer - dt);
   for (const shot of shots) {
