@@ -27,7 +27,8 @@
   }
   header div { display: grid; gap: .4cqw; }
   header div:nth-child(2) { text-align: center; }
-  header div:last-child { text-align: right; }
+  header div:last-child { grid-column: 3; text-align: right; }
+  header div[hidden] { display: none; }
   header span { font-size: 2.55cqw; color: #addae8; letter-spacing: .18em; }
   header strong { font-size: 5.3cqw; line-height: 1; color: #f3fcff; font-variant-numeric: tabular-nums; }
   #control {
@@ -62,13 +63,13 @@
 <main aria-label="VECTOR SQUADRON">
   <canvas aria-label="シューティングゲームのプレイ画面"></canvas>
   <header><div><span>STAGE</span><strong id="stage">01</strong></div>
-    <div><span>ALT</span><strong id="altitude">0</strong></div>
+    <div id="altitude-readout" hidden><span>ALT</span><strong id="altitude">0</strong></div>
     <div><span>SCORE</span><strong id="score">000000</strong></div></header>
-  <div id="control" hidden><b id="ship-mode">READY</b>左右で移動 · 上下で高度変更 · 押して連射</div>
+  <div id="control" hidden><b id="ship-mode">READY</b><span id="control-help">ドラッグで移動 · 押して連射</span></div>
   <section id="overlay" data-mode="ready" aria-labelledby="message">
     <div class="panel">
       <h1 id="message" role="status">VECTOR SQUADRON</h1>
-      <p id="detail">左右で移動・上下で高度変更<br>押している間は自動連射</p>
+      <p id="detail">ドラッグで平面上を移動<br>押している間は自動連射</p>
       <button id="action" type="button" hidden>タップでスタート</button>
     <p id="fallback">プレイするには、JavaScriptを実行できるブラウザで開いてください。</p>
     </div>
@@ -80,7 +81,10 @@
 const CONFIG = {
   width: 450,
   height: 800,
+  flight3D: false,
   playerY: 578,
+  playerMinY: 482,
+  playerMaxY: 707,
   shipRadius: 16,
   enemyRadius: 16,
   hitScale: 0.7,
@@ -101,6 +105,7 @@ const CONFIG = {
   ],
   slotGapX: 54,
   slotGapY: 93,
+  planarSlotGapY: 30,
   formationY: 120,
   sway: 39,
   swayRate: 1.15,
@@ -251,7 +256,7 @@ function beginStage() {
         return {
           row, column, layer, role, side, delay: entryOrder * CONFIG.entrySpacing,
           health: role.health, angle: 0, pitch: 0,
-          x: side < 0 ? -34 : W + 34, y: 86, z: role.altitude, state: 'waiting', hit: 0
+          x: side < 0 ? -34 : W + 34, y: 86, z: flightAltitude(role.altitude), state: 'waiting', hit: 0
         };
       });
     }).flat()
@@ -265,8 +270,7 @@ function startGame() {
   unlockAudio();
   stage = 1;
   score = 0;
-  ship.x = W / 2;
-  ship.z = 0;
+  setPosition(ship, point(W / 2, CONFIG.playerY));
   updateAltitude();
   particles = [];
   muzzle = flash = shake = shipBank = 0;
@@ -324,12 +328,17 @@ canvas.addEventListener('pointermove', event => {
   const dy = (lastPointerY - event.clientY) * logicalPerPixel;
   lastPointerX = event.clientX;
   lastPointerY = event.clientY;
-  ship.z = clamp(ship.z + dy * CONFIG.altitudeSensitivity, -MAX_ALTITUDE, MAX_ALTITUDE);
+  if (CONFIG.flight3D) {
+    ship.z = clamp(ship.z + dy * CONFIG.altitudeSensitivity, -MAX_ALTITUDE, MAX_ALTITUDE);
+    updateAltitude();
+  } else if (dy !== 0) {
+    const screenY = project(ship.x, ship.y).y - dy * CONFIG.dragSensitivity;
+    ship.y = clamp(unprojectGroundY(screenY), CONFIG.playerMinY, CONFIG.playerMaxY);
+  }
   const scale = project(W / 2, ship.y, ship.z).scale;
   const halfWidth = Math.min(W / 2 - 20, (W / 2 - 20) / scale);
   ship.x = clamp(ship.x + dx * CONFIG.dragSensitivity / scale, W / 2 - halfWidth, W / 2 + halfWidth);
   shipBank = clamp(shipBank - dx * 0.028, -0.52, 0.52);
-  updateAltitude();
 });
 for (const name of ['pointerup', 'pointercancel', 'lostpointercapture']) {
   canvas.addEventListener(name, endPointer);
@@ -343,6 +352,11 @@ action.addEventListener('click', startGame);
 overlay.addEventListener('click', () => {
   if (mode === 'ready' || mode === 'over') startGame();
 });
+if (CONFIG.flight3D) {
+  document.querySelector('#altitude-readout').hidden = false;
+  document.querySelector('#control-help').textContent = '左右で移動 · 上下で高度変更 · 押して連射';
+  detail.replaceChildren('左右で移動・上下で高度変更', document.createElement('br'), '押している間は自動連射');
+}
 document.querySelector('#fallback').hidden = true;
 action.hidden = false;
 
@@ -381,22 +395,28 @@ function diveInterval() {
   return Math.max(CONFIG.minDiveInterval, CONFIG.diveInterval * difficulty() ** -1) * random(0.91, 1.09);
 }
 
+function flightAltitude(z) {
+  return CONFIG.flight3D ? z : 0;
+}
+
 function slot(enemy) {
   const columnOffset = enemy.column - (CONFIG.columns - 1) / 2;
+  const x = W / 2 + columnOffset * CONFIG.slotGapX + Math.sin(stageTime * CONFIG.swayRate) * CONFIG.sway;
+  if (!CONFIG.flight3D) {
+    const row = enemy.layer * CONFIG.depthRows + enemy.row;
+    return point(x, CONFIG.formationY + row * CONFIG.planarSlotGapY);
+  }
   const wingRise = 6 * (Math.abs(columnOffset) - 1.5);
   // Offset the layers slightly so their outlines show through the formation.
   const layerOffset = (enemy.layer - (CONFIG.altitudeLayers.length - 1) / 2) * 14;
   const formationLift = Math.sin(stageTime * CONFIG.swayRate * 0.75) * 5;
-  return point(
-    W / 2 + columnOffset * CONFIG.slotGapX + layerOffset + Math.sin(stageTime * CONFIG.swayRate) * CONFIG.sway,
-    CONFIG.formationY + enemy.row * CONFIG.slotGapY,
-    enemy.role.altitude + wingRise + formationLift
-  );
+  return point(x + layerOffset, CONFIG.formationY + enemy.row * CONFIG.slotGapY,
+    enemy.role.altitude + wingRise + formationLift);
 }
 
 function startEntry(enemy) {
   const mirror = x => W / 2 + x * enemy.side;
-  const p = (x, y, z) => point(mirror(x), y + enemy.row * 12, z + enemy.role.altitude * 0.35);
+  const p = (x, y, z) => point(mirror(x), y + enemy.row * 12, flightAltitude(z + enemy.role.altitude * 0.35));
   // Consecutive Béziers share a knot and a tangent for continuous flight.
   const layouts = [
     [p(263, 60, -58), p(120, 60, -80), p(-54, 375, 95), p(98, 402, 54), p(250, 429, 13), p(230, 61, -64)],
@@ -412,7 +432,7 @@ function startEntry(enemy) {
 
 function startDive(enemy) {
   const wing = enemy.x < W / 2 ? -1 : 1;
-  const crest = clamp(enemy.z + wing * 92, -MAX_ALTITUDE, MAX_ALTITUDE);
+  const crest = flightAltitude(clamp(enemy.z + wing * 92, -MAX_ALTITUDE, MAX_ALTITUDE));
   enemy.path = [
     point(enemy.x, enemy.y, enemy.z),
     point(clamp(enemy.x + wing * 123, 15, W - 15), enemy.y + 45, crest),
@@ -469,7 +489,7 @@ function moveEnemy(enemy, dt) {
       enemy.nextShot++;
     }
     if (progress === 1) {
-      enemy.start = point(clamp(position.x, 22, W - 22), -28, -enemy.role.altitude);
+      enemy.start = point(clamp(position.x, 22, W - 22), -28, flightAltitude(-enemy.role.altitude));
       setPosition(enemy, enemy.start);
       enemy.angle = 0;
       enemy.pitch = 0;
@@ -607,13 +627,21 @@ function project(x, y, z = 0) {
   };
 }
 
+function unprojectGroundY(screenY) {
+  const offset = screenY - H / 2;
+  const forward = focalLength * (offset - (CAMERA.referenceY - H / 2))
+    / (focalLength * pitchSin + offset * pitchCos);
+  return CAMERA.referenceY + forward;
+}
+
 function segment(a, b) {
   ctx.moveTo(a.x, a.y);
   ctx.lineTo(b.x, b.y);
 }
 
 function floorSegment(x1, y1, x2, y2) {
-  segment(project(x1, y1, FLOOR_ALTITUDE), project(x2, y2, FLOOR_ALTITUDE));
+  const gridZ = CONFIG.flight3D ? FLOOR_ALTITUDE : -8;
+  segment(project(x1, y1, gridZ), project(x2, y2, gridZ));
 }
 
 function fieldAlpha(x, y) {
