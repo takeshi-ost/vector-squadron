@@ -124,7 +124,7 @@ const CONFIG = {
   enemyDetour: { lookahead: 0.34, clearance: 6, response: 11 },
   groundScrollSpeed: 95,
   rotor: {
-    coreRadius: 28, bladeSize: 21, bladePitch: 46, bladeHalfDepth: 1.5, tilesPerFace: 12,
+    coreRadius: 28, coreLength: 552, bladeSize: 12, bladeGap: 2, bladeHalfDepth: 1.5, tilesPerFace: 12,
     rotationSpeed: 0.9, tileScore: 100
   },
   groundEnemy: {
@@ -768,10 +768,10 @@ function shotEntryY(fromY, toY, targetY, halfDepth) {
 }
 
 function createRotor() {
-  const { bladePitch, tilesPerFace } = CONFIG.rotor;
+  const { coreLength, tilesPerFace } = CONFIG.rotor;
   const body = {
     frontY: -18, angle: Math.PI / 16,
-    length: bladePitch * tilesPerFace,
+    length: coreLength,
     faces: Array.from({ length: 8 }, () => ({
       tiles: Array.from({ length: tilesPerFace }, () => ({ alive: true }))
     }))
@@ -781,7 +781,7 @@ function createRotor() {
 }
 
 function positionRotorFaces(body) {
-  const { coreRadius, bladeSize } = CONFIG.rotor;
+  const { coreRadius, bladeSize, bladeGap } = CONFIG.rotor;
   const root = coreRadius * Math.cos(Math.PI / 8);
   const halfWidth = bladeSize / 2;
   const vertices = body.faces.map((_, face) => {
@@ -790,7 +790,7 @@ function positionRotorFaces(body) {
   });
   body.core = vertices.map(v => ({ x: W / 2 + v.cos * coreRadius, z: v.sin * coreRadius }));
   for (let i = 0; i < body.faces.length; i++) {
-    // Each blade is a square in XZ that extends out from its core face.
+    // Each face anchors a line of square blades in the same XZ plane.
     const angle = body.angle + (i + 0.5) * Math.PI / 4;
     const cos = Math.cos(angle);
     const sin = Math.sin(angle);
@@ -798,10 +798,13 @@ function positionRotorFaces(body) {
       x: W / 2 + radius * cos - across * sin,
       z: radius * sin + across * cos
     });
-    body.faces[i].blade = [
-      at(root, -halfWidth), at(root + bladeSize, -halfWidth),
-      at(root + bladeSize, halfWidth), at(root, halfWidth)
-    ];
+    for (const [index, tile] of body.faces[i].tiles.entries()) {
+      if (!tile.alive) continue;
+      const inner = root + index * (bladeSize + bladeGap);
+      const outer = inner + bladeSize;
+      tile.outline = [at(inner, -halfWidth), at(outer, -halfWidth),
+        at(outer, halfWidth), at(inner, halfWidth)];
+    }
   }
 }
 
@@ -813,8 +816,8 @@ function updateRotor(dt) {
   positionRotorFaces(rotor);
 }
 
-function tileY(body, index) {
-  return body.frontY - (index + 0.5) * CONFIG.rotor.bladePitch;
+function rotorBladeY(body) {
+  return body.frontY - body.length / 2;
 }
 
 // Intersect a rotating face with the actor's flight plane before testing X and Y.
@@ -836,35 +839,37 @@ function withinX(section, x, padding) {
 
 function rotorShotHit(body, shot, nextY) {
   const padding = CONFIG.shotHalfSpread + 2;
-  const halfTile = CONFIG.rotor.bladeHalfDepth;
-  let hit = null;
-  let nearestY = -Infinity;
-  if (withinX(polygonAtHeight(body.core, shot.z), shot.x, padding)) {
-    nearestY = shotEntryY(shot.y, nextY, body.frontY - body.length / 2, body.length / 2);
-    if (nearestY !== -Infinity) hit = { y: nearestY };
-  }
+  const bladeY = rotorBladeY(body);
+  const coreY = withinX(polygonAtHeight(body.core, shot.z), shot.x, padding)
+    ? shotEntryY(shot.y, nextY, bladeY, body.length / 2) : -Infinity;
+  const hitY = shotEntryY(shot.y, nextY, bladeY, CONFIG.rotor.bladeHalfDepth);
+  if (hitY <= coreY) return coreY === -Infinity ? null : { y: coreY };
 
+  let closestTile = null;
+  let closestX = Infinity;
   for (const face of body.faces) {
-    if (!withinX(polygonAtHeight(face.blade, shot.z), shot.x, padding)) continue;
-    for (const [index, tile] of face.tiles.entries()) {
+    for (const tile of face.tiles) {
       if (!tile.alive) continue;
-      const y = shotEntryY(shot.y, nextY, tileY(body, index), halfTile);
-      if (y > nearestY) {
-        nearestY = y;
-        hit = { y, tile };
+      const section = polygonAtHeight(tile.outline, shot.z);
+      if (!withinX(section, shot.x, padding)) continue;
+      const distance = Math.abs(shot.x - (section[0] + section[1]) / 2);
+      if (distance < closestX) {
+        closestTile = tile;
+        closestX = distance;
       }
     }
   }
-  return hit;
+  if (closestTile) return { y: hitY, tile: closestTile };
+  return coreY === -Infinity ? null : { y: coreY };
 }
 
 function rotorHitsShip(body, actor, padding) {
   if (actor.y < body.frontY - body.length - padding || actor.y > body.frontY + padding) return false;
   if (withinX(polygonAtHeight(body.core, actor.z), actor.x, padding)) return true;
   const reach = CONFIG.rotor.bladeHalfDepth + padding;
-  return body.faces.some(face =>
-    withinX(polygonAtHeight(face.blade, actor.z), actor.x, padding)
-    && face.tiles.some((tile, index) => tile.alive && Math.abs(actor.y - tileY(body, index)) <= reach));
+  if (Math.abs(actor.y - rotorBladeY(body)) > reach) return false;
+  return body.faces.some(face => face.tiles.some(tile =>
+    tile.alive && withinX(polygonAtHeight(tile.outline, actor.z), actor.x, padding)));
 }
 
 function firstShotHit(shot, nextY) {
@@ -1292,15 +1297,16 @@ function drawRotor(body) {
     for (let i = 0; i < ring.length; i++) strokeWire(ring[i], ring[(i + 1) % ring.length]);
   }
 
-  ctx.lineWidth = 1.3;
-  for (const face of body.faces) {
-    for (const [index, tile] of face.tiles.entries()) {
-      if (!tile.alive) continue;
-      const y = tileY(body, index);
-      if (y < 0 || y > H + 60) continue;
-      ctx.globalAlpha = fieldAlpha(W / 2, y);
-      const corners = face.blade.map(p => project(p.x, y, p.z));
-      for (let i = 0; i < corners.length; i++) strokeWire(corners[i], corners[(i + 1) % corners.length]);
+  const y = rotorBladeY(body);
+  if (y >= 0 && y <= H + 60) {
+    ctx.lineWidth = 1.3;
+    ctx.globalAlpha = fieldAlpha(W / 2, y);
+    for (const face of body.faces) {
+      for (const tile of face.tiles) {
+        if (!tile.alive) continue;
+        const corners = tile.outline.map(p => project(p.x, y, p.z));
+        for (let i = 0; i < corners.length; i++) strokeWire(corners[i], corners[(i + 1) % corners.length]);
+      }
     }
   }
   ctx.restore();
