@@ -140,6 +140,7 @@ let clearTimer = 0;
 let shotTimer = 0;
 let spaceTime = 0;
 let muzzle = 0;
+let shipBank = 0;
 let flash = 0;
 let shake = 0;
 let enemies = [];
@@ -245,7 +246,7 @@ function startGame() {
   score = 0;
   ship.x = W / 2;
   particles = [];
-  muzzle = flash = shake = 0;
+  muzzle = flash = shake = shipBank = 0;
   pointer = null;
   updateControl();
   beginStage();
@@ -297,6 +298,7 @@ canvas.addEventListener('pointermove', event => {
   const delta = (event.clientX - lastPointerX) * W / canvas.getBoundingClientRect().width;
   lastPointerX = event.clientX;
   ship.x = clamp(ship.x + delta * CONFIG.dragSensitivity, 20, W - 20);
+  shipBank = clamp(shipBank - delta * 0.028, -0.52, 0.52);
 });
 for (const name of ['pointerup', 'pointercancel', 'lostpointercapture']) {
   canvas.addEventListener(name, endPointer);
@@ -453,6 +455,7 @@ function collide(a, b, radius) {
 }
 
 function simulate(dt) {
+  shipBank *= Math.exp(-10 * dt);
   spaceTime += dt;
   muzzle = Math.max(0, muzzle - dt);
   flash = Math.max(0, flash - dt);
@@ -530,133 +533,229 @@ function simulate(dt) {
   }
 }
 
-function polygon(points, fill, stroke) {
-  ctx.beginPath();
-  ctx.moveTo(...points[0]);
-  for (const p of points.slice(1)) ctx.lineTo(...p);
-  ctx.closePath();
-  if (fill) {
-    ctx.fillStyle = fill;
-    ctx.fill();
-  }
-  if (stroke) {
-    ctx.strokeStyle = stroke;
-    ctx.stroke();
-  }
+// The camera looks down the flight plane. Calibrate its depth and framing
+// at the player so the existing screen position and drag scale stay intact.
+const CAMERA = { verticalFov: 50, downwardTilt: 53 };
+const focalLength = H / (2 * Math.tan(CAMERA.verticalFov * Math.PI / 360));
+const cameraPitch = CAMERA.downwardTilt * Math.PI / 180;
+const pitchSin = Math.sin(cameraPitch);
+const pitchCos = Math.cos(cameraPitch);
+
+function project(x, y, z = 0) {
+  const forward = y - CONFIG.playerY;
+  const depth = focalLength - forward * pitchCos - z * pitchSin;
+  const scale = focalLength / depth;
+  return {
+    x: W / 2 + (x - W / 2) * scale,
+    y: H / 2 + (CONFIG.playerY - H / 2 + forward * pitchSin - z * pitchCos) * scale,
+    scale
+  };
+}
+
+function segment(a, b) {
+  ctx.moveTo(a.x, a.y);
+  ctx.lineTo(b.x, b.y);
+}
+
+function floorSegment(x1, y1, x2, y2) {
+  const floor = -32;
+  segment(project(x1, y1, floor), project(x2, y2, floor));
+}
+
+function fieldAlpha(x, y) {
+  return Math.min(clamp(y / 42, 0, 1), clamp((x + 25) / 25, 0, 1),
+    clamp((W + 25 - x) / 25, 0, 1));
 }
 
 function backdrop() {
   const gradient = ctx.createLinearGradient(0, 0, 0, H);
-  gradient.addColorStop(0, '#0c1629');
-  gradient.addColorStop(0.57, '#12223c');
+  gradient.addColorStop(0, '#080e20');
+  gradient.addColorStop(0.42, '#14253e');
   gradient.addColorStop(1, '#080e1e');
   ctx.fillStyle = gradient;
   ctx.fillRect(0, 0, W, H);
 
-  ctx.strokeStyle = '#25425c';
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  for (const x of [16, 29, W - 29, W - 16]) {
-    ctx.moveTo(x, 90);
-    ctx.lineTo(x, 754);
-  }
-  for (let i = 0; i < 13; i++) {
-    const y = 94 + i * 51;
-    ctx.moveTo(16, y);
-    ctx.lineTo(i % 3 === 0 ? 37 : 24, y);
-    ctx.moveTo(W - 16, y);
-    ctx.lineTo(i % 3 === 0 ? W - 37 : W - 24, y);
-  }
-  ctx.stroke();
-
   for (const star of stars) {
     ctx.globalAlpha = 0.16 + star.depth * 0.43;
     ctx.fillStyle = star.depth > 0.76 ? '#99eadc' : '#89a8c9';
-    ctx.fillRect(star.x, (star.y + spaceTime * star.depth * 78) % H,
-      star.depth * 2, star.depth * 5);
+    ctx.fillRect(star.x, (star.y + spaceTime * star.depth * 45) % H,
+      star.depth * 2, star.depth * 4);
   }
   ctx.globalAlpha = 1;
 
-  const footer = ctx.createLinearGradient(0, H - 34, 0, H);
+  const grid = ctx.createLinearGradient(0, 135, 0, H);
+  grid.addColorStop(0, '#5dbce900');
+  grid.addColorStop(0.36, '#5dbce930');
+  grid.addColorStop(1, '#5dbce954');
+  ctx.strokeStyle = grid;
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  for (let column = 0; column <= 8; column++) {
+    const x = W * column / 8;
+    floorSegment(x, -85, x, H + 80);
+  }
+  const spacing = 62;
+  const scroll = spaceTime * 95 % spacing;
+  for (let y = -85 + scroll; y < H + 80; y += spacing) {
+    floorSegment(0, y, W, y);
+  }
+  ctx.stroke();
+
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  floorSegment(0, -85, 0, H + 80);
+  floorSegment(W, -85, W, H + 80);
+  ctx.stroke();
+
+  const footer = ctx.createLinearGradient(0, H - 38, 0, H);
   footer.addColorStop(0, '#060c1900');
   footer.addColorStop(1, '#060c19');
   ctx.fillStyle = footer;
-  ctx.fillRect(0, H - 34, W, 34);
+  ctx.fillRect(0, H - 38, W, 38);
+}
+
+const PLAYER_MESH = {
+  vertices: [
+    [0, -19, 0], [-19, 10, -2], [-7, 15, -2], [7, 15, -2],
+    [19, 10, -2], [0, 10, 10], [-5, -1, 4], [5, -1, 4],
+    [0, -7, 9], [0, 9, -7]
+  ],
+  hull: [[0, 1, 2, 3, 4, 0], [0, 5, 2], [5, 3], [1, 9, 4], [0, 9, 2], [9, 3]],
+  detail: [[6, 8, 7, 5, 6]]
+};
+
+const ENEMY_HULL = [[0, 1, 2, 3, 4, 5, 6, 0], [0, 7, 2], [7, 5], [1, 8, 6], [0, 8, 3], [8, 4]];
+const ENEMY_PANEL = [[9, 7, 10, 9]];
+const ENEMY_MESHES = [
+  [[0, 17, 1], [-14, 7, -2], [-19, -9, 3], [-7, -14, -2], [7, -14, -2],
+    [19, -9, 3], [14, 7, -2], [0, -4, 13], [0, -6, -8], [-6, 4, 5], [6, 4, 5]],
+  [[0, 15, 0], [-18, 5, -1], [-16, -10, 1], [-7, -7, -2], [7, -7, -2],
+    [16, -10, 1], [18, 5, -1], [0, -5, 10], [0, -3, -7], [-7, 4, 4], [7, 4, 4]],
+  [[0, 16, 0], [-10, 7, -2], [-17, -5, 3], [-5, -13, -2], [5, -13, -2],
+    [17, -5, 3], [10, 7, -2], [0, -6, 8], [0, -6, -6], [-4, 5, 4], [4, 5, 4]]
+].map(vertices => ({ vertices, hull: ENEMY_HULL, detail: ENEMY_PANEL }));
+
+function modelPoint(actor, pose, [x, y, z]) {
+  const across = x * pose.rollCos - z * pose.rollSin;
+  const up = x * pose.rollSin + z * pose.rollCos;
+  return project(actor.x + across * pose.yawCos - y * pose.yawSin,
+    actor.y + across * pose.yawSin + y * pose.yawCos, up);
+}
+
+function traceMesh(points, paths) {
+  ctx.beginPath();
+  for (const [first, ...rest] of paths) {
+    ctx.moveTo(points[first].x, points[first].y);
+    for (const index of rest) ctx.lineTo(points[index].x, points[index].y);
+  }
+  ctx.stroke();
+}
+
+function drawModel(actor, mesh, yaw, roll, hue, alpha = 1) {
+  if (alpha <= 0) return;
+  const pose = {
+    yawCos: Math.cos(yaw), yawSin: Math.sin(yaw),
+    rollCos: Math.cos(roll), rollSin: Math.sin(roll)
+  };
+  const center = project(actor.x, actor.y);
+  const points = mesh.vertices.map(vertex => modelPoint(actor, pose, vertex));
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+  ctx.strokeStyle = hue;
+  ctx.lineWidth = 1.5 * center.scale;
+  ctx.shadowColor = hue;
+  ctx.shadowBlur = 6;
+  traceMesh(points, mesh.hull);
+  ctx.shadowBlur = 0;
+  ctx.strokeStyle = '#f0fdff';
+  ctx.lineWidth = 1.05 * center.scale;
+  traceMesh(points, mesh.detail);
+  ctx.restore();
 }
 
 function drawEnemy(enemy) {
-  if (enemy.state === 'waiting') return;
-  ctx.save();
-  ctx.translate(enemy.x, enemy.y);
-  ctx.rotate(enemy.angle);
   const hue = enemy.hit > 0 ? '#ffffff' : enemy.role.color;
-  ctx.lineWidth = 1.25;
-  ctx.shadowColor = hue;
-  ctx.shadowBlur = 8;
-  polygon([[-17, -5], [-11, -12], [-5, -6], [0, -10], [5, -6], [11, -12],
-    [17, -5], [13, 5], [8, 4], [0, 15], [-8, 4], [-13, 5]], hue, null);
-  ctx.shadowBlur = 0;
-  polygon([[-9, -5], [9, -5], [0, 10]], '#152138', null);
-  polygon([[-3, -2], [0, -4], [3, -2], [0, 4]], '#f3feff', null);
-  if (enemy.health > 1) {
+  const roll = enemy.state === 'formation' ? 0 : Math.sin(enemy.angle) * 0.48;
+  drawModel(enemy, ENEMY_MESHES[enemy.row], enemy.angle, roll, hue, fieldAlpha(enemy.x, enemy.y));
+  if (enemy.health > 1 && enemy.y > 42 && enemy.x >= 0 && enemy.x <= W) {
+    const beacon = project(enemy.x, enemy.y, 21);
     ctx.fillStyle = '#fff6bf';
-    ctx.fillRect(-7, -15, 5, 2);
-    ctx.fillRect(2, -15, 5, 2);
+    ctx.fillRect(beacon.x - 1.6, beacon.y - 1.6, 3.2, 3.2);
   }
-  ctx.restore();
 }
 
 function drawShip() {
-  ctx.save();
-  ctx.translate(ship.x, ship.y);
-  const moving = pointer !== null;
-  const hue = moving ? '#ffd592' : '#7dfbe5';
-  const exhaust = moving ? 17 : 10;
-  polygon([[-5, 11], [5, 11], [0, 13 + exhaust + Math.sin(spaceTime * 54) * 3]], hue, null);
-  ctx.shadowColor = hue;
-  ctx.shadowBlur = 14;
-  ctx.lineWidth = 1.2;
-  polygon([[0, -18], [7, -5], [17, 12], [10, 10], [5, 13], [-5, 13], [-10, 10], [-17, 12], [-7, -5]],
-    '#102e41', hue);
-  ctx.shadowBlur = 0;
-  polygon([[0, -15], [4, 0], [0, 7], [-4, 0]], '#e8feff', null);
+  const firing = pointer !== null;
+  const hue = firing ? '#ffd592' : '#7dfbe5';
+  drawModel(ship, PLAYER_MESH, 0, shipBank, hue);
+  const exhaust = (firing ? 26 : 20) + Math.sin(spaceTime * 54) * 2;
+  const left = project(ship.x - 4, ship.y + 14);
+  const right = project(ship.x + 4, ship.y + 14);
+  const tip = project(ship.x, ship.y + exhaust);
+  ctx.strokeStyle = hue;
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  segment(left, tip);
+  segment(right, tip);
+  ctx.stroke();
+
   if (muzzle > 0) {
+    const nose = project(ship.x, ship.y - 19);
     ctx.globalAlpha = muzzle / 0.065;
-    polygon([[0, -31], [5, -21], [0, -17], [-5, -21]], '#fff', null);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(nose.x - 2, nose.y - 3, 4, 6);
+    ctx.globalAlpha = 1;
   }
-  if (moving) {
-    ctx.globalAlpha = 0.7;
-    polygon([[-27, 5], [-34, 1], [-27, -3]], hue, null);
-    polygon([[27, 5], [34, 1], [27, -3]], hue, null);
-  }
-  ctx.restore();
 }
 
 function draw() {
   backdrop();
   ctx.save();
   if (shake > 0) ctx.translate(random(-shake, shake), random(-shake, shake));
+
+  ctx.lineCap = 'round';
   ctx.shadowColor = '#8df6ff';
-  ctx.shadowBlur = 10;
-  ctx.fillStyle = '#c7ffff';
-  for (const shot of shots) ctx.fillRect(shot.x - 1.7, shot.y - 9, 3.4, 18);
+  ctx.shadowBlur = 9;
+  ctx.strokeStyle = '#c7ffff';
+  for (const shot of shots) {
+    ctx.globalAlpha = fieldAlpha(shot.x, shot.y);
+    ctx.lineWidth = 3.4 * project(shot.x, shot.y).scale;
+    ctx.beginPath();
+    segment(project(shot.x, shot.y - 9), project(shot.x, shot.y + 9));
+    ctx.stroke();
+  }
   ctx.shadowColor = '#ff567f';
   ctx.fillStyle = '#ff8fa6';
   ctx.strokeStyle = '#ffe0e3';
-  ctx.lineWidth = 1.5;
   for (const bullet of enemyShots) {
+    const p = project(bullet.x, bullet.y);
+    ctx.globalAlpha = fieldAlpha(bullet.x, bullet.y);
+    ctx.lineWidth = 1.5 * p.scale;
     ctx.beginPath();
-    ctx.arc(bullet.x, bullet.y, 5, 0, TAU);
+    ctx.arc(p.x, p.y, 5 * p.scale, 0, TAU);
     ctx.fill();
     ctx.stroke();
   }
+  ctx.globalAlpha = 1;
   ctx.shadowBlur = 0;
-  for (const enemy of enemies) drawEnemy(enemy);
+
+  const visibleEnemies = enemies.filter(enemy => enemy.state !== 'waiting').sort((a, b) => a.y - b.y);
+  for (const enemy of visibleEnemies) {
+    if (enemy.y <= ship.y) drawEnemy(enemy);
+  }
   if (mode !== 'over') drawShip();
+  for (const enemy of visibleEnemies) {
+    if (enemy.y > ship.y) drawEnemy(enemy);
+  }
+
   for (const p of particles) {
-    ctx.globalAlpha = p.life / p.maxLife;
+    const fragment = project(p.x, p.y);
+    ctx.globalAlpha = p.life / p.maxLife * fieldAlpha(p.x, p.y);
     ctx.fillStyle = p.color;
-    ctx.fillRect(p.x, p.y, p.size, p.size);
+    const size = p.size * fragment.scale;
+    ctx.fillRect(fragment.x, fragment.y, size, size);
   }
   ctx.restore();
   if (flash > 0) {
