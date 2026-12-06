@@ -117,6 +117,7 @@ const CONFIG = {
   diveDuration: 1.82,
   returnDuration: 0.9,
   enemyShotSpeed: 310,
+  enemyDetour: { lookahead: 0.34, clearance: 6, response: 11 },
   groundScrollSpeed: 95,
   groundEnemy: {
     contactRadius: 27, minZ: -50, maxZ: 50, spawnY: -55, firstSpawn: 0.8, minInterval: 2.4, maxInterval: 4.2,
@@ -381,7 +382,14 @@ function cubic(a, b, c, d, t) {
 }
 
 function follow(enemy, p, dt, facing = 0) {
-  const targetAngle = Math.atan2(-p.dx, p.dy);
+  const previousX = enemy.x;
+  const previousY = enemy.y;
+  const previousOffset = enemy.detourX ?? 0;
+  placeFlyingEnemy(enemy, p, dt);
+  const detouring = Math.abs(enemy.detourX - previousOffset) > 0.1;
+  const targetAngle = detouring
+    ? Math.atan2(previousX - enemy.x, enemy.y - previousY)
+    : Math.atan2(-p.dx, p.dy);
   const toFront = Math.atan2(Math.sin(-targetAngle), Math.cos(targetAngle));
   const target = targetAngle + toFront * facing;
   const delta = Math.atan2(Math.sin(target - enemy.angle), Math.cos(target - enemy.angle));
@@ -389,7 +397,6 @@ function follow(enemy, p, dt, facing = 0) {
   enemy.angle += delta * turn;
   const pathPitch = clamp(Math.atan2(p.dz, Math.hypot(p.dx, p.dy)), -0.7, 0.7);
   enemy.pitch = mix(enemy.pitch, pathPitch * (1 - facing), turn);
-  setPosition(enemy, p);
 }
 
 function setPosition(actor, position) {
@@ -422,7 +429,7 @@ function slot(enemy) {
     flightAltitude(enemy.role.altitude + wingRise + formationLift));
 }
 
-function startEntry(enemy) {
+function startEntry(enemy, dt) {
   const mirror = x => W / 2 + x * enemy.side;
   const p = (x, y, z) => point(mirror(x), y + enemy.row * 12, flightAltitude(z + enemy.role.altitude * 0.35));
   // Consecutive Béziers share a knot and a tangent for continuous flight.
@@ -434,7 +441,7 @@ function startEntry(enemy) {
   enemy.path = layouts[(stage - 1) % layouts.length];
   enemy.age = 0;
   enemy.state = 'entering';
-  setPosition(enemy, enemy.path[0]);
+  placeFlyingEnemy(enemy, enemy.path[0], dt);
   enemy.angle = Math.atan2(enemy.path[0].x - enemy.path[1].x, enemy.path[1].y - enemy.path[0].y);
 }
 
@@ -451,6 +458,7 @@ function startDive(enemy) {
   enemy.nextShot = 0;
   enemy.age = 0;
   enemy.state = 'diving';
+  enemy.detourX = 0;
 }
 
 function enemyFire(enemy) {
@@ -468,13 +476,13 @@ function enemyFire(enemy) {
 function moveEnemy(enemy, dt) {
   enemy.hit = Math.max(0, enemy.hit - dt);
   if (enemy.state === 'waiting') {
-    if (stageTime >= enemy.delay) startEntry(enemy);
+    if (stageTime >= enemy.delay) startEntry(enemy, dt);
     return;
   }
   enemy.age += dt * difficulty();
   const target = slot(enemy);
   if (enemy.state === 'formation') {
-    setPosition(enemy, target);
+    placeFlyingEnemy(enemy, target, dt);
     return;
   }
 
@@ -491,14 +499,11 @@ function moveEnemy(enemy, dt) {
   } else if (enemy.state === 'diving') {
     progress = clamp(enemy.age / CONFIG.diveDuration, 0, 1);
     position = cubic(...enemy.path, progress);
-    if (progress >= enemy.shotTimes[enemy.nextShot]) {
-      setPosition(enemy, position);
-      enemyFire(enemy);
-      enemy.nextShot++;
-    }
     if (progress === 1) {
       enemy.start = point(clamp(position.x, 22, W - 22), -28, flightAltitude(-enemy.role.altitude));
-      setPosition(enemy, enemy.start);
+      enemy.routeY = enemy.start.y;
+      enemy.detourX = 0;
+      placeFlyingEnemy(enemy, enemy.start, dt);
       enemy.angle = 0;
       enemy.pitch = 0;
       enemy.age = 0;
@@ -513,6 +518,10 @@ function moveEnemy(enemy, dt) {
   }
 
   follow(enemy, position, dt, facing);
+  if (enemy.state === 'diving' && progress >= enemy.shotTimes[enemy.nextShot]) {
+    enemyFire(enemy);
+    enemy.nextShot++;
+  }
   if (progress === 1) {
     enemy.state = 'formation';
     enemy.angle = 0;
@@ -572,6 +581,63 @@ function groundHitDepth(actor, enemy, padding, halfWidth = 0) {
 
 function hitsGround(actor, enemy, radius = 0) {
   return Math.abs(actor.y - enemy.y) <= groundHitDepth(actor, enemy, radius);
+}
+
+function nearestSafeX(x, previousX, blocked, minX, maxX) {
+  if (!blocked.some(interval => x > interval.left && x < interval.right)) return x;
+  blocked.sort((a, b) => a.left - b.left);
+  const spans = [];
+  for (const interval of blocked) {
+    const tail = spans.at(-1);
+    if (tail && interval.left <= tail.right) tail.right = Math.max(tail.right, interval.right);
+    else spans.push({ ...interval });
+  }
+
+  const span = spans.find(interval => x > interval.left && x < interval.right);
+  if (!span) return x;
+  if (span.left < minX && span.right <= maxX) return span.right;
+  if (span.right > maxX && span.left >= minX) return span.left;
+  // Keep the same side of the obstacle while the two paths overlap.
+  return previousX <= (span.left + span.right) / 2 ? span.left : span.right;
+}
+
+function placeFlyingEnemy(enemy, route, dt) {
+  const tuning = CONFIG.enemyDetour;
+  const bodyRadius = CONFIG.enemyRadius * CONFIG.hitScale;
+  const plannedSpeed = (route.y - (enemy.routeY ?? route.y)) / dt;
+  enemy.routeY = route.y;
+
+  const ahead = [];
+  const immediate = [];
+  for (const obstacle of groundEnemies) {
+    const radius = groundSectionRadius(obstacle.role, route.z);
+    if (radius < 0) continue;
+
+    const dy = route.y - obstacle.y;
+    const futureDy = dy + (plannedSpeed - CONFIG.groundScrollSpeed) * tuning.lookahead;
+    const closestY = dy * futureDy <= 0 ? 0 : Math.min(Math.abs(dy), Math.abs(futureDy));
+    const buffer = bodyRadius + tuning.clearance;
+    const extent = radius + 2 * buffer / Math.sqrt(3);
+    if (closestY <= radius + buffer) {
+      ahead.push({ left: obstacle.x - extent, right: obstacle.x + extent });
+    }
+
+    // Resolve any intersection left after easing, against the actual hexagon.
+    const skin = bodyRadius + 1;
+    if (Math.abs(dy) <= radius * Math.sqrt(3) / 2 + skin) {
+      const width = radius + (2 * skin - Math.abs(dy)) / Math.sqrt(3) + 0.01;
+      immediate.push({ left: obstacle.x - width, right: obstacle.x + width });
+    }
+  }
+
+  const minX = Math.min(route.x, 15);
+  const maxX = Math.max(route.x, W - 15);
+  const offset = enemy.detourX ?? 0;
+  const desiredX = nearestSafeX(route.x, enemy.x, ahead, minX, maxX);
+  const easedX = route.x + mix(offset, desiredX - route.x, 1 - Math.exp(-tuning.response * dt));
+  const x = nearestSafeX(easedX, enemy.x, immediate, minX, maxX);
+  enemy.detourX = x - route.x;
+  setPosition(enemy, point(x, route.y, route.z));
 }
 
 function shotEntryY(fromY, toY, targetY, halfDepth) {
