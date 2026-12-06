@@ -614,6 +614,16 @@ function fieldAlpha(x, y) {
     clamp((W + 25 - x) / 25, 0, 1));
 }
 
+function altitudeColor(hex, altitude) {
+  const level = clamp(altitude / MAX_ALTITUDE, -1, 1);
+  const target = level < 0 ? 0 : 255;
+  const amount = Math.abs(level) * (level < 0 ? 0.45 : 0.32);
+  const rgb = Number.parseInt(hex.slice(1), 16);
+  const channels = [rgb >> 16, (rgb >> 8) & 255, rgb & 255];
+  return '#' + channels.map(channel => Math.round(mix(channel, target, amount))
+    .toString(16).padStart(2, '0')).join('');
+}
+
 function backdrop() {
   const gradient = ctx.createLinearGradient(0, 0, 0, H);
   gradient.addColorStop(0, '#080e20');
@@ -631,9 +641,10 @@ function backdrop() {
   ctx.globalAlpha = 1;
 
   const grid = ctx.createLinearGradient(0, 135, 0, H);
-  grid.addColorStop(0, '#5dbce900');
-  grid.addColorStop(0.36, '#5dbce930');
-  grid.addColorStop(1, '#5dbce954');
+  const floorColor = altitudeColor('#5dbce9', FLOOR_ALTITUDE);
+  grid.addColorStop(0, floorColor + '00');
+  grid.addColorStop(0.36, floorColor + '30');
+  grid.addColorStop(1, floorColor + '54');
   ctx.strokeStyle = grid;
   ctx.lineWidth = 1;
   ctx.beginPath();
@@ -713,13 +724,14 @@ function drawModel(actor, mesh, yaw, roll, pitch, hue, alpha = 1) {
   ctx.globalAlpha = alpha;
   ctx.lineJoin = 'round';
   ctx.lineCap = 'round';
-  ctx.strokeStyle = hue;
+  const outline = altitudeColor(hue, actor.z);
+  ctx.strokeStyle = outline;
   ctx.lineWidth = 1.5 * center.scale;
-  ctx.shadowColor = hue;
+  ctx.shadowColor = outline;
   ctx.shadowBlur = 6;
   traceMesh(points, mesh.hull);
   ctx.shadowBlur = 0;
-  ctx.strokeStyle = '#f0fdff';
+  ctx.strokeStyle = altitudeColor('#f0fdff', actor.z);
   ctx.lineWidth = 1.05 * center.scale;
   traceMesh(points, mesh.detail);
   ctx.restore();
@@ -731,7 +743,7 @@ function drawEnemy(enemy) {
   drawModel(enemy, ENEMY_MESHES[enemy.row], enemy.angle, roll, enemy.pitch, hue, fieldAlpha(enemy.x, enemy.y));
   if (enemy.health > 1 && enemy.y > 42 && enemy.x >= 0 && enemy.x <= W) {
     const beacon = project(enemy.x, enemy.y, enemy.z + 21);
-    ctx.fillStyle = '#fff6bf';
+    ctx.fillStyle = altitudeColor('#fff6bf', enemy.z);
     ctx.fillRect(beacon.x - 1.6, beacon.y - 1.6, 3.2, 3.2);
   }
 }
@@ -742,7 +754,7 @@ function drawShip() {
   if (Math.abs(ship.z) > 5) {
     const reference = project(ship.x, ship.y);
     const center = project(ship.x, ship.y, ship.z);
-    ctx.strokeStyle = '#89bad884';
+    ctx.strokeStyle = altitudeColor('#89bad8', ship.z) + '84';
     ctx.lineWidth = 1;
     ctx.beginPath();
     segment(reference, center);
@@ -755,7 +767,7 @@ function drawShip() {
   const left = project(ship.x - 4, ship.y + 14, ship.z);
   const right = project(ship.x + 4, ship.y + 14, ship.z);
   const tip = project(ship.x, ship.y + exhaust, ship.z);
-  ctx.strokeStyle = hue;
+  ctx.strokeStyle = altitudeColor(hue, ship.z);
   ctx.lineWidth = 1;
   ctx.beginPath();
   segment(left, tip);
@@ -765,7 +777,7 @@ function drawShip() {
   if (muzzle > 0) {
     const nose = project(ship.x, ship.y - 19, ship.z);
     ctx.globalAlpha = muzzle / 0.065;
-    ctx.fillStyle = '#ffffff';
+    ctx.fillStyle = altitudeColor('#ffffff', ship.z);
     ctx.fillRect(nose.x - 2, nose.y - 3, 4, 6);
     ctx.globalAlpha = 1;
   }
@@ -777,21 +789,21 @@ function draw() {
   if (shake > 0) ctx.translate(random(-shake, shake), random(-shake, shake));
 
   ctx.lineCap = 'round';
-  ctx.shadowColor = '#8df6ff';
   ctx.shadowBlur = 9;
-  ctx.strokeStyle = '#c7ffff';
   for (const shot of shots) {
+    ctx.strokeStyle = altitudeColor('#c7ffff', shot.z);
+    ctx.shadowColor = ctx.strokeStyle;
     ctx.globalAlpha = fieldAlpha(shot.x, shot.y);
     ctx.lineWidth = 3.4 * project(shot.x, shot.y, shot.z).scale;
     ctx.beginPath();
     segment(project(shot.x, shot.y - 9, shot.z), project(shot.x, shot.y + 9, shot.z));
     ctx.stroke();
   }
-  ctx.shadowColor = '#ff567f';
-  ctx.fillStyle = '#ff8fa6';
-  ctx.strokeStyle = '#ffe0e3';
   for (const bullet of enemyShots) {
     const p = project(bullet.x, bullet.y, bullet.z);
+    ctx.shadowColor = altitudeColor('#ff567f', bullet.z);
+    ctx.fillStyle = altitudeColor('#ff8fa6', bullet.z);
+    ctx.strokeStyle = altitudeColor('#ffe0e3', bullet.z);
     ctx.globalAlpha = fieldAlpha(bullet.x, bullet.y);
     ctx.lineWidth = 1.5 * p.scale;
     ctx.beginPath();
@@ -814,7 +826,7 @@ function draw() {
   for (const p of particles) {
     const fragment = project(p.x, p.y, p.z);
     ctx.globalAlpha = p.life / p.maxLife * fieldAlpha(p.x, p.y);
-    ctx.fillStyle = p.color;
+    ctx.fillStyle = altitudeColor(p.color, p.z);
     const size = p.size * fragment.scale;
     ctx.fillRect(fragment.x, fragment.y, size, size);
   }
