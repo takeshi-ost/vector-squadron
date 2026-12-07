@@ -129,9 +129,10 @@ const CONFIG = {
     count: 5, spacingY: 60, rotationSpeed: 1.8, tileScore: 100
   },
   boss: {
-    armorLayers: 5, armorHP: 10, coreHP: 10, armorHalfWidth: 37, armorHalfHeight: 24,
+    armorLayers: 5, armorHP: 10, coreHP: 10, armorHalfWidth: 18.5, armorHalfHeight: 24,
     firstArmorY: 28, armorSpacing: 19, coreRadius: 19, arrivalY: 275, entrySpeed: 135,
-    sway: 46, fireInterval: 0.92, armorScore: 100, coreScore: 2000
+    sway: 46, fireInterval: 0.92, laserSpeed: 460, laserLength: 52,
+    armorScore: 100, coreScore: 2000
   },
   groundEnemy: {
     contactRadius: 27, minZ: -50, maxZ: 50, spawnY: -55, firstSpawn: 0.8, minInterval: 2.4, maxInterval: 4.2,
@@ -559,16 +560,31 @@ function startDive(enemy) {
   enemy.detourX = 0;
 }
 
+function aimedEnemyShot(origin, speed) {
+  const dx = ship.x - origin.x;
+  const dy = ship.y - origin.y;
+  const dz = ship.z - origin.z;
+  const speedScale = speed / (Math.hypot(dx, dy, dz) || 1);
+  return { ...origin, vx: dx * speedScale, vy: dy * speedScale, vz: dz * speedScale };
+}
+
 function enemyFire(enemy) {
-  const dx = ship.x - enemy.x;
-  const dy = ship.y - enemy.y;
-  const dz = ship.z - enemy.z;
-  const speedScale = CONFIG.enemyShotSpeed * difficulty() / (Math.hypot(dx, dy, dz) || 1);
-  enemyShots.push({
-    x: enemy.x, y: enemy.y, z: enemy.z,
-    vx: dx * speedScale, vy: dy * speedScale, vz: dz * speedScale
-  });
+  enemyShots.push(aimedEnemyShot(point(enemy.x, enemy.y, enemy.z), CONFIG.enemyShotSpeed * difficulty()));
   sound(246, 174, 0.10, 0.026, 'sine');
+}
+
+function pointAlongLaser(bullet, secondsBehindHead) {
+  return point(bullet.x - bullet.vx * secondsBehindHead, bullet.y - bullet.vy * secondsBehindHead,
+    bullet.z - bullet.vz * secondsBehindHead);
+}
+
+function enemyShotHitsShip(bullet, radius) {
+  if (!bullet.laser) return collide(ship, bullet, radius, CONFIG.enemyShotAltitudeTolerance);
+  const speedSquared = bullet.vx ** 2 + bullet.vy ** 2 + bullet.vz ** 2 || 1;
+  const projection = ((bullet.x - ship.x) * bullet.vx + (bullet.y - ship.y) * bullet.vy
+    + (bullet.z - ship.z) * bullet.vz) / speedSquared;
+  const nearest = pointAlongLaser(bullet, clamp(projection, 0, bullet.trailTime));
+  return (nearest.x - ship.x) ** 2 + (nearest.y - ship.y) ** 2 + (nearest.z - ship.z) ** 2 <= radius ** 2;
 }
 
 function moveEnemy(enemy, dt) {
@@ -813,7 +829,9 @@ function updateBoss(dt) {
   boss.x = W / 2 + Math.sin(boss.activeTime * 1.16) * rules.sway;
   boss.fireTimer -= dt;
   if (boss.fireTimer > 0) return;
-  enemyFire(point(boss.x + boss.gun * 102, boss.y + 48, boss.z));
+  const origin = point(boss.x + boss.gun * 102, boss.y + 48, boss.z);
+  enemyShots.push({ ...aimedEnemyShot(origin, rules.laserSpeed), laser: true, trailTime: 0 });
+  sound(480, 160, 0.13, 0.035, 'sawtooth');
   boss.gun *= -1;
   boss.fireTimer += rules.fireInterval;
 }
@@ -824,7 +842,8 @@ function bossShotHit(body, shot, nextY) {
   const dx = Math.max(0, Math.abs(shot.x - body.x) - CONFIG.shotHalfSpread);
   const dz = Math.abs(shot.z - body.z);
   const layer = body.armor.at(-1);
-  if (layer && dx <= rules.armorHalfWidth && dz <= rules.armorHalfHeight) {
+  if (layer) {
+    if (dx > rules.armorHalfWidth || dz > rules.armorHalfHeight) return null;
     const y = shotEntryY(shot.y, nextY, body.y + layer.y, 3);
     if (y !== -Infinity) return { y, layer };
   }
@@ -1081,13 +1100,16 @@ function simulate(dt) {
     bullet.x += bullet.vx * dt;
     bullet.y += bullet.vy * dt;
     bullet.z += bullet.vz * dt;
+    if (bullet.laser) bullet.trailTime = Math.min(bullet.trailTime + dt, CONFIG.boss.laserLength / CONFIG.boss.laserSpeed);
   }
-  enemyShots = enemyShots.filter(bullet =>
-    bullet.x > -20 && bullet.x < W + 20 && bullet.y > -20 && bullet.y < H + 20
-    && bullet.z > FLOOR_ALTITUDE && bullet.z < MAX_ALTITUDE + 35);
+  enemyShots = enemyShots.filter(bullet => {
+    const tail = bullet.laser ? pointAlongLaser(bullet, bullet.trailTime) : bullet;
+    return tail.x > -20 && tail.x < W + 20 && tail.y > -20 && tail.y < H + 20
+      && tail.z > FLOOR_ALTITUDE && tail.z < MAX_ALTITUDE + 35;
+  });
 
   const playerHitRadius = CONFIG.shipRadius * CONFIG.hitScale;
-  if (enemyShots.some(bullet => collide(ship, bullet, playerHitRadius + 4, CONFIG.enemyShotAltitudeTolerance))
+  if (enemyShots.some(bullet => enemyShotHitsShip(bullet, playerHitRadius + 4))
     || enemies.some(enemy => enemy.state !== 'waiting'
       && collide(ship, enemy, playerHitRadius + CONFIG.enemyRadius * CONFIG.hitScale, CONFIG.shipAltitudeTolerance))
     || groundEnemies.some(enemy => hitsGround(ship, enemy, playerHitRadius))
@@ -1502,10 +1524,17 @@ function draw() {
   }
   for (const bullet of enemyShots) {
     const p = project(bullet.x, bullet.y, bullet.z);
+    ctx.globalAlpha = fieldAlpha(bullet.x, bullet.y);
+    if (bullet.laser) {
+      const tail = pointAlongLaser(bullet, bullet.trailTime);
+      ctx.lineWidth = 4.5 * p.scale;
+      ctx.shadowColor = '#ff5370';
+      strokeWire(project(tail.x, tail.y, tail.z), p);
+      continue;
+    }
     ctx.strokeStyle = wireColor(bullet.z);
     ctx.shadowColor = ctx.strokeStyle;
     ctx.fillStyle = altitudeColor('#ff8fa6', bullet.z);
-    ctx.globalAlpha = fieldAlpha(bullet.x, bullet.y);
     ctx.lineWidth = 1.5 * p.scale;
     ctx.beginPath();
     ctx.arc(p.x, p.y, 5 * p.scale, 0, TAU);
