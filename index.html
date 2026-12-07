@@ -131,7 +131,7 @@ const CONFIG = {
   boss: {
     armorLayers: 5, armorHP: 10, coreHP: 10, armorHalfWidth: 18.5, armorHalfHeight: 24,
     firstArmorY: 28, armorSpacing: 19, coreRadius: 19, arrivalY: 275, entrySpeed: 135,
-    sway: 46, fireInterval: 0.46, gunX: 84, gunY: 67, laserSpeed: 460, laserLength: 52,
+    sway: 46, gunX: 84, gunY: 67, laserSpeed: 460, laserLength: 52,
     armorScore: 100, coreScore: 2000
   },
   groundEnemy: {
@@ -141,6 +141,16 @@ const CONFIG = {
   speedStep: 0.075,
   clearDuration: 1.5
 };
+
+const BOSS_TYPES = [
+  { id: 'weak', laserInterval: 0.75, aimed: false },
+  { id: 'medium', laserInterval: 0.5, aimed: true },
+  { id: 'strong', laserInterval: 0.5, aimed: true, spreadInterval: 1.2 }
+];
+const BOSS_SPREAD = [-60, -30, 0, 30, 60].map(degrees => {
+  const angle = degrees * Math.PI / 180;
+  return { x: Math.sin(angle), y: Math.cos(angle) };
+});
 
 const ROTOR_CUBE_EDGE = 2 * CONFIG.rotor.coreRadius * Math.sin(Math.PI / 8);
 const ROTOR_CUBE_HALF = ROTOR_CUBE_EDGE / 2;
@@ -808,13 +818,40 @@ function shotEntryY(fromY, toY, targetY, halfDepth) {
 
 function createBoss() {
   const rules = CONFIG.boss;
+  const type = BOSS_TYPES[Math.floor(Math.random() * BOSS_TYPES.length)];
   return {
-    ...point(W / 2, -38), activeTime: 0, fireTimer: 1.15, flash: 0,
+    ...point(W / 2, -38), type, activeTime: 0, fireTimer: 1.15, flash: 0,
+    spreadTimer: type.spreadInterval ?? Infinity,
     coreHP: rules.coreHP,
     armor: Array.from({ length: rules.armorLayers }, (_, i) => ({
       y: rules.firstArmorY + i * rules.armorSpacing, hp: rules.armorHP
     }))
   };
+}
+
+function bossGun(body, side) {
+  return point(body.x + side * CONFIG.boss.gunX, body.y + CONFIG.boss.gunY, body.z);
+}
+
+function fireBossLasers(body) {
+  const speed = CONFIG.boss.laserSpeed;
+  for (const side of [-1, 1]) {
+    const origin = bossGun(body, side);
+    const laser = body.type.aimed ? aimedEnemyShot(origin, speed) : { ...origin, vx: 0, vy: speed, vz: 0 };
+    enemyShots.push({ ...laser, laser: true, trailTime: 0 });
+  }
+  sound(480, 160, 0.13, 0.035, 'sawtooth');
+}
+
+function fireBossSpread(body) {
+  const speed = CONFIG.enemyShotSpeed * difficulty();
+  for (const side of [-1, 1]) {
+    const origin = bossGun(body, side);
+    for (const direction of BOSS_SPREAD) {
+      enemyShots.push({ ...origin, vx: direction.x * speed, vy: direction.y * speed, vz: 0 });
+    }
+  }
+  sound(246, 174, 0.10, 0.035, 'sine');
 }
 
 function updateBoss(dt) {
@@ -828,13 +865,16 @@ function updateBoss(dt) {
   boss.activeTime += dt;
   boss.x = W / 2 + Math.sin(boss.activeTime * 1.16) * rules.sway;
   boss.fireTimer -= dt;
-  if (boss.fireTimer > 0) return;
-  for (const side of [-1, 1]) {
-    const origin = point(boss.x + side * rules.gunX, boss.y + rules.gunY, boss.z);
-    enemyShots.push({ ...aimedEnemyShot(origin, rules.laserSpeed), laser: true, trailTime: 0 });
+  if (boss.fireTimer <= 0) {
+    fireBossLasers(boss);
+    boss.fireTimer += boss.type.laserInterval;
   }
-  sound(480, 160, 0.13, 0.035, 'sawtooth');
-  boss.fireTimer += rules.fireInterval;
+
+  boss.spreadTimer -= dt;
+  if (boss.spreadTimer <= 0) {
+    fireBossSpread(boss);
+    boss.spreadTimer += boss.type.spreadInterval;
+  }
 }
 
 function bossShotHit(body, shot, nextY) {
