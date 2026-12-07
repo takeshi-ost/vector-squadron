@@ -637,7 +637,7 @@ function aimedEnemyShot(origin, speed) {
 }
 
 function enemyFire(enemy) {
-  enemyShots.push(aimedEnemyShot(point(enemy.x, enemy.y, enemy.z), CONFIG.enemyShotSpeed * difficulty()));
+  enemyShots.push(aimedEnemyShot(point(enemy.x, enemy.y, enemy.z), CONFIG.enemyShotSpeed));
   sound(246, 174, 0.10, 0.026, 'sine');
 }
 
@@ -901,7 +901,7 @@ function fireBossLasers(body) {
 }
 
 function fireBossSpread(body) {
-  const speed = CONFIG.enemyShotSpeed * difficulty() * body.type.spreadSpeedScale;
+  const speed = CONFIG.enemyShotSpeed * body.type.spreadSpeedScale;
   for (const side of [-1, 1]) {
     const origin = bossGun(body, side);
     for (const direction of BOSS_SPREAD) {
