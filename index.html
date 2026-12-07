@@ -116,7 +116,6 @@ const CONFIG = {
   entryDuration: 2.2,
   diveInterval: 2.7,
   minDiveInterval: 0.95,
-  patrolPeriod: 6.6,
   patrolShotInterval: 1.55,
   scatterShotInterval: 0.85,
   diveDuration: 1.82,
@@ -142,10 +141,24 @@ const CONFIG = {
   clearDuration: 1.5
 };
 
+const PATROL_SPEEDS = [
+  { period: 4.8, variation: 0 },
+  { period: 9.4, variation: 0 },
+  { period: 6.6, variation: 0.67 }
+];
+
+const FORMATION_LAYOUTS = [
+  () => [0, 0],                                     // Rectangular grid
+  column => [0, (2.5 - Math.abs(column)) * 25],       // Chevron
+  column => [0, column ** 2 * 12],                   // Arc
+  (_, row) => [row % 2 ? 14 : -14, 0],              // Staggered rows
+  column => [Math.sign(column) * 21, Math.abs(column) * 13] // Split wings
+];
+
 const BOSS_TYPES = [
   { id: 'weak', laserInterval: 0.75, aimed: false },
   { id: 'medium', laserInterval: 0.5, aimed: true },
-  { id: 'strong', laserInterval: 0.5, aimed: true, spreadInterval: 1.2 }
+  { id: 'strong', laserInterval: 0.5, aimed: true, spreadInterval: 2, spreadSpeedScale: 0.5 }
 ];
 const BOSS_SPREAD = [-60, -30, 0, 30, 60].map(degrees => {
   const angle = degrees * Math.PI / 180;
@@ -188,12 +201,14 @@ const ship = point(W / 2, CONFIG.playerY);
 let mode = 'ready';
 let stage = 1;
 let score = 0;
+let stageStartScore = 0;
 let stageTime = 0;
 let groundDistance = 0;
 let groundSpawnTimer = 0;
 let attackTimer = 0;
 let wave = 'formation';
-let patrol = [];
+let patrol = null;
+let formationLayout = FORMATION_LAYOUTS[0];
 let rotors = [];
 let boss = null;
 let clearTimer = 0;
@@ -267,7 +282,7 @@ function showMode(next) {
   if (next === 'over') {
     message.textContent = 'GAME OVER';
     detail.textContent = `SCORE  ${score.toLocaleString('ja-JP')}`;
-    action.textContent = 'タップでリトライ';
+    action.textContent = `STAGE ${String(stage).padStart(2, '0')} に再挑戦`;
   }
 }
 
@@ -292,19 +307,23 @@ function updateControl() {
   shipMode.textContent = pointer === null ? 'READY' : 'FIRE';
 }
 
-function beginStage() {
+function beginStage(retry = false) {
+  if (!retry) stageStartScore = score;
   stageTime = 0;
   groundSpawnTimer = CONFIG.groundEnemy.firstSpawn;
   groundEnemies = [];
   shotTimer = 0;
   wave = ['formation', 'patrol', 'scatter', 'boss'][(stage - 1) % 4];
-  boss = wave === 'boss' ? createBoss() : null;
+  boss = wave === 'boss' ? createBoss(retry ? boss?.type : undefined) : null;
   rotors = wave === 'rotor' ? Array.from({ length: CONFIG.rotor.count }, (_, index) => {
     const margin = CONFIG.rotor.coreRadius + 20;
     const spacing = CONFIG.rotor.coreLength + CONFIG.rotor.spacingY;
     return createRotor(random(margin, W - margin), -18 - index * spacing);
   }) : [];
-  patrol = wave === 'patrol' ? buildPatrol() : [];
+  if (!retry) {
+    patrol = wave === 'patrol' ? buildPatrol() : null;
+    if (wave === 'formation') formationLayout = FORMATION_LAYOUTS[Math.floor(Math.random() * FORMATION_LAYOUTS.length)];
+  }
   attackTimer = wave === 'formation' ? diveInterval() : 0;
   shots = [];
   enemyShots = [];
@@ -330,15 +349,16 @@ function beginStage() {
 function startGame() {
   if (mode !== 'ready' && mode !== 'over') return;
   unlockAudio();
-  stage = 1;
-  score = 0;
+  const retry = mode === 'over';
+  if (!retry) stage = 1;
+  score = retry ? stageStartScore : 0;
   setPosition(ship, point(W / 2, CONFIG.playerY));
   updateAltitude();
   particles = [];
   muzzle = flash = shake = shipBank = 0;
   pointer = null;
   updateControl();
-  beginStage();
+  beginStage(retry);
 }
 
 function lose() {
@@ -464,16 +484,17 @@ function flightAltitude(z) {
 
 function slot(enemy) {
   const columnOffset = enemy.column - (CONFIG.columns - 1) / 2;
-  const x = W / 2 + columnOffset * CONFIG.slotGapX + Math.sin(stageTime * CONFIG.swayRate) * CONFIG.sway;
+  const row = enemy.layer * CONFIG.depthRows + enemy.row;
+  const [dx, dy] = formationLayout(columnOffset, row);
+  const x = W / 2 + columnOffset * CONFIG.slotGapX + Math.sin(stageTime * CONFIG.swayRate) * CONFIG.sway + dx;
   if (CONFIG.altitudeScale === 0) {
-    const row = enemy.layer * CONFIG.depthRows + enemy.row;
-    return point(x, CONFIG.formationY + row * CONFIG.planarSlotGapY);
+    return point(x, CONFIG.formationY + row * CONFIG.planarSlotGapY + dy);
   }
   const wingRise = 6 * (Math.abs(columnOffset) - 1.5);
   // Offset the layers slightly so their outlines show through the formation.
   const layerOffset = (enemy.layer - (CONFIG.altitudeLayers.length - 1) / 2) * 14;
   const formationLift = Math.sin(stageTime * CONFIG.swayRate * 0.75) * 5;
-  return point(x + layerOffset, CONFIG.formationY + enemy.row * CONFIG.slotGapY,
+  return point(x + layerOffset, CONFIG.formationY + enemy.row * CONFIG.slotGapY + dy,
     flightAltitude(enemy.role.altitude + wingRise + formationLift));
 }
 
@@ -511,11 +532,14 @@ function buildPatrol() {
   const routes = [
     [[128, 104], [186, 189], [152, 373], [65, 476], [29, 346], [42, 168]],
     [[99, 81], [179, 166], [145, 287], [65, 279], [37, 426], [155, 475], [185, 346], [48, 186]],
-    [[76, 92], [174, 148], [166, 281], [113, 425], [43, 462], [34, 295], [75, 205]]
+    [[76, 92], [174, 148], [166, 281], [113, 425], [43, 462], [34, 295], [75, 205]],
+    [[37, 124], [150, 94], [183, 216], [77, 255], [47, 369], [150, 464], [187, 373], [102, 310]],
+    [[112, 82], [187, 203], [111, 283], [36, 391], [115, 469], [185, 390], [111, 283], [34, 193]]
   ];
-  const knots = routes[Math.floor((stage - 1) / 4) % routes.length].map(([x, y]) => point(x, y));
+  const knots = routes[Math.floor(Math.random() * routes.length)].map(([x, y]) => point(x, y));
+  const speed = PATROL_SPEEDS[Math.floor(Math.random() * PATROL_SPEEDS.length)];
   const at = index => knots[(index + knots.length) % knots.length];
-  return knots.map((a, i) => {
+  const segments = knots.map((a, i) => {
     const d = at(i + 1);
     const before = at(i - 1);
     const after = at(i + 2);
@@ -524,14 +548,39 @@ function buildPatrol() {
       point(d.x - (after.x - a.x) / 6, d.y - (after.y - a.y) / 6), d
     ];
   });
+
+  // Move by distance along the route so the constant speed modes stay even through bends.
+  const distances = [0];
+  const stepsPerSegment = 32;
+  let previous = knots[0];
+  let length = 0;
+  for (const segment of segments) {
+    for (let stepIndex = 1; stepIndex <= stepsPerSegment; stepIndex++) {
+      const position = cubic(...segment, stepIndex / stepsPerSegment);
+      length += Math.hypot(position.x - previous.x, position.y - previous.y);
+      distances.push(length);
+      previous = position;
+    }
+  }
+  return { segments, speed, distances, length, stepsPerSegment };
 }
 
 function patrolPosition(enemy) {
-  const phase = stageTime * difficulty() / CONFIG.patrolPeriod - enemy.delay * 0.43
-    + (enemy.side === 1 ? 0.5 : 0);
-  const section = (phase - Math.floor(phase)) * patrol.length;
-  const index = Math.floor(section);
-  const p = cubic(...patrol[index], section - index);
+  const { segments, speed, distances, length, stepsPerSegment } = patrol;
+  const cycles = stageTime * difficulty() / speed.period;
+  const travel = cycles - speed.variation * Math.sin(cycles * TAU) / TAU;
+  const phase = travel - enemy.delay * 0.43 + (enemy.side === 1 ? 0.5 : 0);
+  const distance = (phase - Math.floor(phase)) * length;
+  let lo = 0;
+  let hi = distances.length - 1;
+  while (hi - lo > 1) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (distances[mid] <= distance) lo = mid;
+    else hi = mid;
+  }
+  const section = (lo + (distance - distances[lo]) / (distances[hi] - distances[lo])) / stepsPerSegment;
+  const index = Math.min(Math.floor(section), segments.length - 1);
+  const p = cubic(...segments[index], section - index);
   return {
     ...p, x: W / 2 + p.x * enemy.side, dx: p.dx * enemy.side,
     z: flightAltitude(enemy.role.altitude * 0.55)
@@ -816,9 +865,8 @@ function shotEntryY(fromY, toY, targetY, halfDepth) {
   return Math.min(fromY, targetY + halfDepth);
 }
 
-function createBoss() {
+function createBoss(type = BOSS_TYPES[Math.floor(Math.random() * BOSS_TYPES.length)]) {
   const rules = CONFIG.boss;
-  const type = BOSS_TYPES[Math.floor(Math.random() * BOSS_TYPES.length)];
   return {
     ...point(W / 2, -38), type, activeTime: 0, fireTimer: 1.15, flash: 0,
     spreadTimer: type.spreadInterval ?? Infinity,
@@ -844,11 +892,11 @@ function fireBossLasers(body) {
 }
 
 function fireBossSpread(body) {
-  const speed = CONFIG.enemyShotSpeed * difficulty();
+  const speed = CONFIG.enemyShotSpeed * difficulty() * body.type.spreadSpeedScale;
   for (const side of [-1, 1]) {
     const origin = bossGun(body, side);
     for (const direction of BOSS_SPREAD) {
-      enemyShots.push({ ...origin, vx: direction.x * speed, vy: direction.y * speed, vz: 0 });
+      enemyShots.push({ ...origin, vx: direction.x * speed, vy: direction.y * speed, vz: 0, special: true });
     }
   }
   sound(246, 174, 0.10, 0.035, 'sine');
@@ -1578,10 +1626,19 @@ function draw() {
     }
     ctx.strokeStyle = wireColor(bullet.z);
     ctx.shadowColor = ctx.strokeStyle;
-    ctx.fillStyle = altitudeColor('#ff8fa6', bullet.z);
+    ctx.fillStyle = altitudeColor(bullet.special ? '#ffc48e' : '#ff8fa6', bullet.z);
     ctx.lineWidth = 1.5 * p.scale;
     ctx.beginPath();
-    ctx.arc(p.x, p.y, 5 * p.scale, 0, TAU);
+    if (bullet.special) {
+      const size = 5 * p.scale;
+      ctx.moveTo(p.x, p.y - size);
+      ctx.lineTo(p.x + size, p.y);
+      ctx.lineTo(p.x, p.y + size);
+      ctx.lineTo(p.x - size, p.y);
+      ctx.closePath();
+    } else {
+      ctx.arc(p.x, p.y, 5 * p.scale, 0, TAU);
+    }
     ctx.fill();
     ctx.stroke();
   }
