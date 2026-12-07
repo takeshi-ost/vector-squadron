@@ -1008,7 +1008,7 @@ function simulate(dt) {
 }
 
 // Keep the camera anchored to the flight plane when the starting position moves.
-const CAMERA = { verticalFov: 50, downwardTilt: 53, referenceY: 528 };
+const CAMERA = { verticalFov: 50, downwardTilt: 53, referenceY: 528, viewportOffsetY: -200 };
 const focalLength = H / (2 * Math.tan(CAMERA.verticalFov * Math.PI / 360));
 const cameraPitch = CAMERA.downwardTilt * Math.PI / 180;
 const pitchSin = Math.sin(cameraPitch);
@@ -1020,7 +1020,7 @@ function project(x, y, z = 0) {
   const scale = focalLength / depth;
   return {
     x: W / 2 + (x - W / 2) * scale,
-    y: H / 2 + (CAMERA.referenceY - H / 2 + forward * pitchSin - z * pitchCos) * scale,
+    y: H / 2 + (CAMERA.referenceY - H / 2 + forward * pitchSin - z * pitchCos) * scale + CAMERA.viewportOffsetY,
     z, scale
   };
 }
@@ -1105,7 +1105,7 @@ function backdrop() {
   }
   ctx.globalAlpha = 1;
 
-  const grid = ctx.createLinearGradient(0, 135, 0, H);
+  const grid = ctx.createLinearGradient(0, 135 + CAMERA.viewportOffsetY, 0, H + CAMERA.viewportOffsetY);
   const floorColor = wireColor(groundZ());
   grid.addColorStop(0, floorColor + '00');
   grid.addColorStop(0.36, floorColor + '30');
