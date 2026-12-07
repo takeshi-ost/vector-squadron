@@ -131,7 +131,7 @@ const CONFIG = {
   boss: {
     armorLayers: 5, armorHP: 10, coreHP: 10, armorHalfWidth: 18.5, armorHalfHeight: 24,
     firstArmorY: 28, armorSpacing: 19, coreRadius: 19, arrivalY: 275, entrySpeed: 135,
-    sway: 46, fireInterval: 0.92, laserSpeed: 460, laserLength: 52,
+    sway: 46, fireInterval: 0.46, gunX: 84, gunY: 67, laserSpeed: 460, laserLength: 52,
     armorScore: 100, coreScore: 2000
   },
   groundEnemy: {
@@ -809,7 +809,7 @@ function shotEntryY(fromY, toY, targetY, halfDepth) {
 function createBoss() {
   const rules = CONFIG.boss;
   return {
-    ...point(W / 2, -38), activeTime: 0, fireTimer: 1.15, gun: -1, flash: 0,
+    ...point(W / 2, -38), activeTime: 0, fireTimer: 1.15, flash: 0,
     coreHP: rules.coreHP,
     armor: Array.from({ length: rules.armorLayers }, (_, i) => ({
       y: rules.firstArmorY + i * rules.armorSpacing, hp: rules.armorHP
@@ -829,10 +829,11 @@ function updateBoss(dt) {
   boss.x = W / 2 + Math.sin(boss.activeTime * 1.16) * rules.sway;
   boss.fireTimer -= dt;
   if (boss.fireTimer > 0) return;
-  const origin = point(boss.x + boss.gun * 102, boss.y + 48, boss.z);
-  enemyShots.push({ ...aimedEnemyShot(origin, rules.laserSpeed), laser: true, trailTime: 0 });
+  for (const side of [-1, 1]) {
+    const origin = point(boss.x + side * rules.gunX, boss.y + rules.gunY, boss.z);
+    enemyShots.push({ ...aimedEnemyShot(origin, rules.laserSpeed), laser: true, trailTime: 0 });
+  }
   sound(480, 160, 0.13, 0.035, 'sawtooth');
-  boss.gun *= -1;
   boss.fireTimer += rules.fireInterval;
 }
 
@@ -1452,14 +1453,17 @@ function drawRotor(body) {
   ctx.restore();
 }
 
+const BOSS_ARMOR_FRONT = CONFIG.boss.firstArmorY + (CONFIG.boss.armorLayers - 1) * CONFIG.boss.armorSpacing;
+const BOSS_RAIL_X = CONFIG.boss.armorHalfWidth;
 const BOSS_WING = {
   vertices: [
-    [40, -46, 7], [93, -62, 4], [146, -15, 0], [112, 51, 2],
-    [50, 66, 7], [70, 4, 33], [104, 15, -24], [40, 9, 0],
-    [93, 8, 2], [121, -14, 3]
+    [0, -82, 0], [69, -60, 0], [133, -56, 0], [120, 22, 0], [96, 66, 0],
+    [54, 104, 0], [0, 135, 0], [BOSS_RAIL_X, BOSS_ARMOR_FRONT, 0],
+    [BOSS_RAIL_X, CONFIG.boss.firstArmorY, 0], [BOSS_RAIL_X, -32, 0],
+    [61, -16, 26], [78, 36, -22], [CONFIG.boss.gunX, CONFIG.boss.gunY, 0]
   ],
-  hull: [[0, 1, 2, 3, 4, 7, 0], [0, 5, 2], [5, 4], [1, 6, 3], [6, 7]],
-  detail: [[9, 8, 3], [8, 5], [8, 7]]
+  hull: [[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0], [1, 10, 3], [10, 8], [3, 11, 7], [11, 5]],
+  detail: [[2, 10, 12, 4], [12, 7]]
 };
 const BOSS_LEFT_WING = { ...BOSS_WING, vertices: BOSS_WING.vertices.map(([x, y, z]) => [-x, y, z]) };
 
