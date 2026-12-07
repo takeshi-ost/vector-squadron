@@ -161,6 +161,8 @@ const FORMATION_LAYOUTS = [
   column => [Math.sign(column) * 21, Math.abs(column) * 13] // Split wings
 ];
 
+const WAVE_ORDER = ['formation', 'patrol', 'scatter', 'boss'];
+
 const BOSS_TYPES = [
   { id: 'weak', laserInterval: 0.75, aimed: false },
   { id: 'medium', laserInterval: 0.5, aimed: true },
@@ -319,7 +321,7 @@ function beginStage(retry = false) {
   groundSpawnTimer = CONFIG.groundEnemy.firstSpawn;
   groundEnemies = [];
   shotTimer = 0;
-  wave = ['formation', 'patrol', 'scatter', 'boss'][(stage - 1) % 4];
+  wave = WAVE_ORDER[(stage - 1) % WAVE_ORDER.length];
   boss = wave === 'boss' ? createBoss(retry ? boss?.type : undefined) : null;
   rotors = wave === 'rotor' ? Array.from({ length: CONFIG.rotor.count }, (_, index) => {
     const margin = CONFIG.rotor.coreRadius + 20;
@@ -516,7 +518,7 @@ function startEntry(enemy, dt) {
     [p(253, 63, 72), p(103, 48, 104), p(-201, 112, -60), p(-140, 304, -35), p(-79, 496, -10), p(173, 332, 98)],
     [p(141, -38, -25), p(155, 133, 105), p(32, 159, 108), p(-84, 279, 22), p(-200, 399, -64), p(104, 470, -75)]
   ];
-  const cycle = Math.floor((stage - 1) / 4);
+  const cycle = Math.floor((stage - 1) / WAVE_ORDER.length);
   enemy.path = layouts[(stage - 1 + cycle) % layouts.length];
   if (wave === 'scatter') {
     enemy.arrival = point(random(35, W - 35), random(135, 410), flightAltitude(random(-55, 55)));
@@ -874,7 +876,7 @@ function shotEntryY(fromY, toY, targetY, halfDepth) {
   return Math.min(fromY, targetY + halfDepth);
 }
 
-function createBoss(type = BOSS_TYPES[Math.floor(Math.random() * BOSS_TYPES.length)]) {
+function createBoss(type = BOSS_TYPES[Math.floor((stage - 1) / WAVE_ORDER.length) % BOSS_TYPES.length]) {
   const rules = CONFIG.boss;
   return {
     ...point(W / 2, -38), type, activeTime: 0, fireTimer: 1.15, flash: 0,
