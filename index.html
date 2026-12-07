@@ -8,6 +8,12 @@
 <style>
   :root { color-scheme: dark; font-family: system-ui, sans-serif; background: #080d1a; }
   * { box-sizing: border-box; }
+  body, main, main * {
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+    -webkit-tap-highlight-color: transparent;
+  }
   body {
     margin: 0; display: grid; place-items: center; min-height: 100vh; min-height: 100dvh;
     background: radial-gradient(ellipse at 50% 28%, #172940, #080d1a 70%);
@@ -15,7 +21,7 @@
   }
   main {
     position: relative; width: min(100vw, 56.25vh, 540px); width: min(100vw, 56.25dvh, 540px);
-    aspect-ratio: 9 / 16; overflow: hidden; touch-action: none; user-select: none;
+    aspect-ratio: 9 / 16; overflow: hidden; touch-action: none;
     container-type: inline-size; box-shadow: 0 0 0 1px #3a516b, 0 24px 88px #01030aad;
   }
   canvas { display: block; width: 100%; height: 100%; touch-action: none; }
@@ -395,6 +401,7 @@ function endPointer(event) {
 
 canvas.addEventListener('pointerdown', event => {
   if (mode !== 'playing' || pointer !== null || event.button !== 0) return;
+  event.preventDefault();
   unlockAudio();
   pointer = event.pointerId;
   lastPointerX = event.clientX;
@@ -424,7 +431,9 @@ window.addEventListener('blur', () => endPointer());
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) endPointer();
 });
-canvas.addEventListener('contextmenu', event => event.preventDefault());
+for (const name of ['selectstart', 'contextmenu']) {
+  document.addEventListener(name, event => event.preventDefault());
+}
 action.addEventListener('click', startGame);
 overlay.addEventListener('click', () => {
   if (mode === 'ready' || mode === 'over') startGame();
