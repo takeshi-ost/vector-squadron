@@ -158,6 +158,7 @@ const CONFIG = {
   tank: {
     health: 50, turretRadius: 34, turretBottom: -12, turretTop: 20, laserInterval: 0.75,
     upperLeg: 100, lowerLeg: 110, stepPeriod: 1.05, stanceFraction: 0.62, stepLift: 48,
+    damagedStepDuration: 0.5,
     bodyDepthScale: 0.65, hipSpacing: 16,
     legHP: 10, jointHalfWidth: 7, jointHalfDepth: 7.5, jointHalfHeight: 7.5, legScore: 150,
     walkSway: 64, walkSurge: 18, bodyBob: 8, bodyRoll: 0.12, bodyPitch: 0.08
@@ -1750,7 +1751,7 @@ function tankLivingLegs(body) {
 
 function tankMobility(body) {
   const count = tankLivingLegs(body).length;
-  return count <= 2 ? 0 : 0.45 + (count - 2) / 6 * 0.55;
+  return count === 8 ? 1 : count <= 1 ? 0 : 0.25 + count * 0.05;
 }
 
 function tankRebalanceLayout(body) {
@@ -1777,13 +1778,13 @@ function tankRebalanceLayout(body) {
   }
   sorted.forEach((item, rank) => {
     const leg = walk.legs[item.id], angle = bestAngle + rank * TAU / living.length;
-    leg.restX = Math.cos(angle) * 122;
-    leg.restY = Math.sin(angle) * 88;
+    leg.restX = Math.cos(angle) * (living.length === 2 ? 72 : 122);
+    leg.restY = Math.sin(angle) * (living.length === 2 ? 56 : 88);
     leg.wait = 0;
     if (leg.swinging) {
       leg.from = { ...leg.foot };
       leg.elapsed = 0;
-      leg.duration = 0.3;
+      leg.duration = CONFIG.tank.damagedStepDuration;
       const rest = tankFootRest(body, leg.side, leg.index);
       leg.target = point(rest.x, rest.y, CONFIG.gridZ);
     }
@@ -1841,7 +1842,7 @@ function tankConstrainSupport(body, x, y, living) {
 
 function updateTankAdaptiveFeet(body, dt, vx, relativeY, period, groundSpeed) {
   const walk=body.walk,rules=CONFIG.tank,living=tankLivingLegs(body);
-  const settled=living.length<=2;
+  const settled=living.length<=1;
   for(const id of living) {
     const leg=walk.legs[id];
     leg.foot.y+=groundSpeed*dt;
@@ -1863,8 +1864,8 @@ function updateTankAdaptiveFeet(body, dt, vx, relativeY, period, groundSpeed) {
     const candidates=living.filter(id=>!walk.legs[id].swinging).map(id=>{
       const leg=walk.legs[id],rest=tankFootRest(body,leg.side,leg.index);
       const error=Math.hypot(leg.foot.x-rest.x,leg.foot.y-rest.y);
-      return {id,error,priority:error+(settled?0:leg.wait*25)};
-    }).filter(c=>c.error>(settled?9:25) || (!settled&&walk.legs[c.id].wait>period*0.8)).sort((a,b)=>b.priority-a.priority);
+      return {id,error,priority:error+leg.wait*25};
+    }).filter(c=>c.error>25 || walk.legs[c.id].wait>period*0.8).sort((a,b)=>b.priority-a.priority);
     if(candidates.length)walk.pendingStep={id:candidates[0].id,age:0};
   }
   // Shift the chassis onto the next support polygon before releasing a planted foot.
@@ -1883,8 +1884,8 @@ function updateTankAdaptiveFeet(body, dt, vx, relativeY, period, groundSpeed) {
     if(ready || pending.age>0.35) {
       const leg=walk.legs[pending.id],rest=tankFootRest(body,leg.side,leg.index);
       leg.swinging=true;leg.from={...leg.foot};leg.elapsed=0;
-      leg.duration=settled?0.38:0.22;
-      const lead=settled?0:0.38;
+      leg.duration=rules.damagedStepDuration;
+      const lead=leg.duration+0.2;
       leg.target=point(rest.x+vx*lead,rest.y+relativeY*lead,CONFIG.gridZ);
       const hip=tankHullPoint(body,leg.side*36,(leg.index-1.5)*rules.hipSpacing,-20);
       const distance=Math.hypot(leg.target.x-hip.x,leg.target.y-hip.y);
