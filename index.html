@@ -1392,7 +1392,7 @@ function fieldAlpha(x, y) {
 }
 
 function altitudeBrightness(altitude) {
-  const distance = Math.min(Math.abs(altitude) / CONFIG.lineBlackAltitude, 1);
+  const distance = Math.min(Math.max(0, -altitude) / CONFIG.lineBlackAltitude, 1);
   return 1 - distance ** CONFIG.lineFadeExponent;
 }
 
