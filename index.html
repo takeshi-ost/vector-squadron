@@ -1646,15 +1646,15 @@ function tankLegPose(time, side, index) {
   const stance = 0.64;
   const swing = Math.max(0, (phase - stance) / (1 - stance));
   const smoothSwing = swing * swing * (3 - 2 * swing);
-  const stride = phase < stance ? mix(-18, 18, phase / stance) : mix(18, -18, smoothSwing);
+  const stride = phase < stance ? mix(-36, 36, phase / stance) : mix(36, -36, smoothSwing);
   const y = -63 + index * 42;
   const hip = point(side * 36, y * 0.7, -20);
-  const foot = point(side * (110 + Math.sin(index * 1.3) * 8),
-    y + stride, CONFIG.gridZ + Math.sin(swing * Math.PI) * 22);
+  const foot = point(hip.x + side * (74 + Math.sin(index * 1.3) * 8) * 2,
+    hip.y + (y - hip.y) * 2 + stride, CONFIG.gridZ + Math.sin(swing * Math.PI) * 44);
   const dx = foot.x - hip.x, dy = foot.y - hip.y, dz = foot.z - hip.z;
   const distance = Math.hypot(dx, dy, dz);
   const ux = dx / distance, uy = dy / distance, uz = dz / distance;
-  const upperLength = 50, lowerLength = 55;
+  const upperLength = 100, lowerLength = 110;
   const along = (upperLength ** 2 - lowerLength ** 2 + distance ** 2) / (2 * distance);
   const bend = Math.sqrt(Math.max(0, upperLength ** 2 - along ** 2));
   const upLength = Math.hypot(-ux * uz, -uy * uz, 1 - uz * uz);
