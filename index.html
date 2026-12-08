@@ -141,7 +141,11 @@ const CONFIG = {
     sway: 46, gunX: 84, gunY: 67, laserSpeed: 460, laserLength: 52,
     armorScore: 100, coreScore: 2000
   },
-  tank: { health: 50, turretRadius: 34, turretBottom: -12, turretTop: 20, laserInterval: 0.75 },
+  tank: {
+    health: 50, turretRadius: 34, turretBottom: -12, turretTop: 20, laserInterval: 0.75,
+    upperLeg: 100, lowerLeg: 110, stepPeriod: 1.05, stanceFraction: 0.62, stepLift: 48,
+    walkSway: 64, walkSurge: 18, bodyBob: 8, bodyRoll: 0.12, bodyPitch: 0.08
+  },
   groundEnemy: {
     enabled: false,
     contactRadius: 27, minZ: -50, maxZ: 50, spawnY: -55, firstSpawn: 0.8, minInterval: 2.4, maxInterval: 4.2,
@@ -960,12 +964,26 @@ function updateBoss(dt) {
   groundDistance += CONFIG.groundScrollSpeed * dt;
   boss.flash = Math.max(0, boss.flash - dt);
   if (boss.type.tank) boss.turretAngle = Math.atan2(boss.x - ship.x, ship.y - boss.y);
+  const previousX = boss.x, previousY = boss.y;
   if (boss.y < rules.arrivalY) {
-    boss.y = Math.min(rules.arrivalY, boss.y + rules.entrySpeed * dt);
+    if (boss.type.tank) {
+      boss.entryTime = (boss.entryTime ?? 0) + dt;
+      const t = clamp(boss.entryTime / 3.2, 0, 1);
+      boss.y = mix(-38, rules.arrivalY, t * t * (3 - 2 * t));
+    } else {
+      boss.y = Math.min(rules.arrivalY, boss.y + rules.entrySpeed * dt);
+    }
+    if (boss.type.tank) updateTankWalk(boss, dt, previousX, previousY);
     return;
   }
   boss.activeTime += dt;
-  boss.x = W / 2 + Math.sin(boss.activeTime * 1.16) * rules.sway;
+  if (boss.type.tank) {
+    boss.x = W / 2 + Math.sin(boss.activeTime * 0.9) * CONFIG.tank.walkSway;
+    boss.y = rules.arrivalY + (1 - Math.cos(boss.activeTime * 0.8)) * CONFIG.tank.walkSurge;
+    updateTankWalk(boss, dt, previousX, previousY);
+  } else {
+    boss.x = W / 2 + Math.sin(boss.activeTime * 1.16) * rules.sway;
+  }
   if (boss.type.tank) boss.turretAngle = Math.atan2(boss.x - ship.x, ship.y - boss.y);
   boss.fireTimer -= dt;
   if (boss.fireTimer <= 0) {
@@ -1641,35 +1659,111 @@ const BOSS_WING = {
 };
 const BOSS_LEFT_WING = { ...BOSS_WING, vertices: BOSS_WING.vertices.map(([x, y, z]) => [-x, y, z]) };
 
-function tankLegPose(time, side, index) {
-  const phase = (time / 1.25 + (index % 2) * 0.5 + (side > 0 ? 0.5 : 0)) % 1;
-  const stance = 0.64;
-  const swing = Math.max(0, (phase - stance) / (1 - stance));
-  const smoothSwing = swing * swing * (3 - 2 * swing);
-  const stride = phase < stance ? mix(-36, 36, phase / stance) : mix(36, -36, smoothSwing);
-  const y = -63 + index * 42;
-  const hip = point(side * 36, y * 0.7, -20);
-  const foot = point(hip.x + side * (74 + Math.sin(index * 1.3) * 8) * 2,
-    hip.y + (y - hip.y) * 2 + stride, CONFIG.gridZ + Math.sin(swing * Math.PI) * 44);
+// Chassis motion and foot contacts live in world space, independently of the aiming turret.
+function tankHullPoint(body, x, y, z) {
+  const walk = body.walk;
+  const roll = walk?.roll ?? 0, pitch = walk?.pitch ?? 0, yaw = walk?.yaw ?? 0;
+  const rx = x * Math.cos(roll) + z * Math.sin(roll);
+  const rz = -x * Math.sin(roll) + z * Math.cos(roll);
+  const ry = y * Math.cos(pitch) - rz * Math.sin(pitch);
+  const height = y * Math.sin(pitch) + rz * Math.cos(pitch);
+  return point(body.x + rx * Math.cos(yaw) - ry * Math.sin(yaw),
+    body.y + rx * Math.sin(yaw) + ry * Math.cos(yaw), body.z + height + (walk?.bob ?? 0));
+}
+
+function tankFootRest(body, side, index) {
+  return tankHullPoint(body, side * [142, 154, 154, 142][index], [-102, -38, 38, 102][index], CONFIG.gridZ);
+}
+
+function updateTankWalk(body, dt, previousX, previousY) {
+  const rules = CONFIG.tank;
+  const vx = (body.x - previousX) / dt, vy = (body.y - previousY) / dt;
+  const groundSpeed = CONFIG.groundScrollSpeed;
+  const relativeY = vy - groundSpeed;
+  const speed = Math.hypot(vx, relativeY);
+  if (!body.walk) body.walk = { phase: 0, yaw: 0, roll: 0, pitch: 0, bob: 0, legs: [] };
+  const walk = body.walk;
+  const period = rules.stepPeriod * clamp(110 / Math.max(45, speed), 0.76, 1.3);
+  const stanceTime = period * rules.stanceFraction;
+  const swingTime = period * (1 - rules.stanceFraction);
+  walk.phase += dt / period;
+  const beat = walk.phase * TAU;
+  const response = 1 - Math.exp(-8 * dt);
+  const yaw = clamp(Math.atan2(vx, Math.max(40, -relativeY)) * 0.45, -0.32, 0.32);
+  walk.yaw = mix(walk.yaw, yaw, response);
+  walk.roll = mix(walk.roll, Math.sin(beat) * rules.bodyRoll - vx * 0.00065, response);
+  walk.pitch = mix(walk.pitch, Math.cos(beat * 2 + 0.6) * rules.bodyPitch, response);
+  walk.bob = mix(walk.bob, Math.cos(beat * 2) * rules.bodyBob, response);
+
+  for (const side of [-1, 1]) for (let index = 0; index < 4; index++) {
+    const id = (side > 0 ? 4 : 0) + index;
+    // Two staggered groups of four; slight offsets keep them from moving like pistons.
+    const offset = (index % 2) * 0.5 + Math.floor(index / 2) * 0.045 + (side > 0 ? 0.5 : 0);
+    const phase = (walk.phase + offset) % 1;
+    const rest = tankFootRest(body, side, index);
+    if (!walk.legs[id]) {
+      walk.legs[id] = { side, index, phase, swinging: false,
+        foot: point(rest.x - vx * stanceTime * 0.2, rest.y - relativeY * stanceTime * 0.2, CONFIG.gridZ) };
+    }
+    const leg = walk.legs[id];
+    // Planted feet move exactly with the ground, even while the chassis sways and turns.
+    leg.foot.y += groundSpeed * dt;
+    if (phase >= rules.stanceFraction) {
+      if (!leg.swinging) {
+        leg.swinging = true;
+        leg.from = { ...leg.foot };
+        const lead = swingTime + stanceTime * 0.5;
+        leg.target = point(rest.x + vx * lead, rest.y + relativeY * lead, CONFIG.gridZ);
+      } else {
+        leg.from.y += groundSpeed * dt;
+        leg.target.y += groundSpeed * dt;
+      }
+      const t = (phase - rules.stanceFraction) / (1 - rules.stanceFraction);
+      // On the very first partial cycle, start from the actual foot position.
+      if (leg.swingStart === undefined) leg.swingStart = t;
+      const u = clamp((t - leg.swingStart) / Math.max(0.001, 1 - leg.swingStart), 0, 1);
+      const eased = u * u * u * (10 + u * (-15 + 6 * u));
+      const arc = Math.sin(Math.PI * u) ** 2;
+      leg.foot = point(mix(leg.from.x, leg.target.x, eased) + side * Math.sin(Math.PI * u) ** 2 * 13,
+        mix(leg.from.y, leg.target.y, eased), CONFIG.gridZ + arc * rules.stepLift);
+    } else if (leg.swinging) {
+      // Finish at the same ground point; no sliding on touchdown.
+      leg.foot = point(leg.target.x, leg.target.y + groundSpeed * dt, CONFIG.gridZ);
+      leg.swinging = false;
+      leg.swingStart = undefined;
+    }
+    leg.phase = phase;
+  }
+}
+
+function tankLegPose(body, side, index) {
+  const hip = tankHullPoint(body, side * 36, (-63 + index * 42) * 0.7, -20);
+  const foot = body.walk?.legs[(side > 0 ? 4 : 0) + index]?.foot
+    ?? point(body.x + side * [142, 154, 154, 142][index], body.y + [-102, -38, 38, 102][index], CONFIG.gridZ);
   const dx = foot.x - hip.x, dy = foot.y - hip.y, dz = foot.z - hip.z;
   const distance = Math.hypot(dx, dy, dz);
   const ux = dx / distance, uy = dy / distance, uz = dz / distance;
-  const upperLength = 100, lowerLength = 110;
-  const along = (upperLength ** 2 - lowerLength ** 2 + distance ** 2) / (2 * distance);
-  const bend = Math.sqrt(Math.max(0, upperLength ** 2 - along ** 2));
-  const upLength = Math.hypot(-ux * uz, -uy * uz, 1 - uz * uz);
-  const knee = point(
-    hip.x + ux * along - ux * uz * bend / upLength,
-    hip.y + uy * along - uy * uz * bend / upLength,
-    hip.z + uz * along + (1 - uz * uz) * bend / upLength
-  );
+  const { upperLeg, lowerLeg } = CONFIG.tank;
+  const along = (upperLeg ** 2 - lowerLeg ** 2 + distance ** 2) / (2 * distance);
+  const bend = Math.sqrt(Math.max(0, upperLeg ** 2 - along ** 2));
+  // Knees point outward and upward, rather than folding in one fixed vertical plane.
+  const pole = point(side * 0.45, (index - 1.5) * 0.12, 1);
+  const dot = pole.x * ux + pole.y * uy + pole.z * uz;
+  const bx = pole.x - dot * ux, by = pole.y - dot * uy, bz = pole.z - dot * uz;
+  const length = Math.hypot(bx, by, bz);
+  const knee = point(hip.x + ux * along + bx * bend / length,
+    hip.y + uy * along + by * bend / length, hip.z + uz * along + bz * bend / length);
   return { hip, knee, foot };
 }
 
 function drawTank(body) {
   const alpha = fieldAlpha(body.x, body.y);
   if (body.coreHP <= 0 || alpha <= 0) return;
-  const at = (x, y, z) => project(body.x + x, body.y + y, body.z + z);
+  const worldAt = (x, y, z) => project(x, y, z);
+  const at = (x, y, z) => {
+    const p = tankHullPoint(body, x, y, z);
+    return project(p.x, p.y, p.z);
+  };
   const turretAt = (x, y, z) => {
     const p = tankPoint(body, x, y, z);
     return project(p.x, p.y, p.z);
@@ -1682,23 +1776,23 @@ function drawTank(body) {
   ctx.lineWidth = 1.6;
   for (const side of [-1, 1]) {
     for (let i = 0; i < 4; i++) {
-      const { hip, knee, foot } = tankLegPose(body.activeTime, side, i);
+      const { hip, knee, foot } = tankLegPose(body, side, i);
       const joints = [hip, knee, foot];
       for (let segment = 0; segment < 2; segment++) {
         const a = joints[segment], b = joints[segment + 1];
-        const rail = p => [at(p.x, p.y - 2.5, p.z), at(p.x, p.y + 2.5, p.z)];
+        const rail = p => [worldAt(p.x, p.y - 2.5, p.z), worldAt(p.x, p.y + 2.5, p.z)];
         const start = rail(a), end = rail(b);
         closed([start[0], end[0], end[1], start[1]]);
       }
       const joint = [
-        at(knee.x - 4, knee.y, knee.z), at(knee.x, knee.y - 4, knee.z),
-        at(knee.x + 4, knee.y, knee.z), at(knee.x, knee.y + 4, knee.z)
+        worldAt(knee.x - 4, knee.y, knee.z), worldAt(knee.x, knee.y - 4, knee.z),
+        worldAt(knee.x + 4, knee.y, knee.z), worldAt(knee.x, knee.y + 4, knee.z)
       ];
       closed(joint);
-      const cap = at(knee.x, knee.y, knee.z + 4);
+      const cap = worldAt(knee.x, knee.y, knee.z + 4);
       for (const vertex of joint) strokeWire(vertex, cap);
-      closed([at(foot.x - 7, foot.y - 6, foot.z), at(foot.x + 7, foot.y - 6, foot.z),
-        at(foot.x + 7, foot.y + 9, foot.z), at(foot.x - 7, foot.y + 9, foot.z)]);
+      closed([worldAt(foot.x - 7, foot.y - 6, foot.z), worldAt(foot.x + 7, foot.y - 6, foot.z),
+        worldAt(foot.x + 7, foot.y + 9, foot.z), worldAt(foot.x - 7, foot.y + 9, foot.z)]);
     }
   }
   const top = [[-38,-68], [38,-68], [48,-35], [45,55], [25,78], [-25,78], [-45,55], [-48,-35]];
