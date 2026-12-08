@@ -57,6 +57,16 @@
   #overlay[data-mode="over"] .panel { box-shadow: inset 0 3px #ff7e92, 0 14px 48px #0007; }
   h1 { margin: 0; font-size: 8.15cqw; font-weight: 900; letter-spacing: -.04em; line-height: .98; }
   p { margin: 4cqw 0 0; color: #c6deea; font-size: 3.4cqw; line-height: 1.7; }
+  #stage-picker { display: flex; align-items: center; justify-content: center; gap: 3cqw; margin-top: 5cqw; }
+  #stage-picker[hidden] { display: none; }
+  #stage-picker label { color: #c6deea; font-size: 3.4cqw; }
+  #start-stage {
+    width: 8ch; max-width: 50%; min-height: 44px; padding: 2cqw;
+    border: 1px solid #5d92a6; border-radius: 2px; background: #080d1a; color: #f1fbff;
+    font: 700 max(16px, 4cqw) ui-monospace, monospace; text-align: center;
+    -webkit-user-select: text; user-select: text; touch-action: manipulation;
+  }
+  #start-stage:focus-visible { outline: 2px solid #7dfbe5; outline-offset: 2px; }
   button {
     margin-top: 5cqw; min-width: 49%; min-height: 44px; padding: 2.8cqw 4cqw;
     background: #7dfbe5; color: #071826; border: 0; border-radius: 2px;
@@ -77,6 +87,10 @@
     <div class="panel">
       <h1 id="message" role="status">VECTOR SQUADRON</h1>
       <p id="detail">左右にドラッグで移動<br>押している間は自動連射</p>
+      <div id="stage-picker">
+        <label for="start-stage">開始ステージ</label>
+        <input id="start-stage" type="number" min="1" step="1" value="1" required inputmode="numeric" enterkeyhint="go">
+      </div>
       <button id="action" type="button" hidden>タップでスタート</button>
     <p id="fallback">プレイするには、JavaScriptを実行できるブラウザで開いてください。</p>
     </div>
@@ -208,6 +222,8 @@ const overlay = document.querySelector('#overlay');
 const message = document.querySelector('#message');
 const detail = document.querySelector('#detail');
 const action = document.querySelector('#action');
+const stagePicker = document.querySelector('#stage-picker');
+const startStageInput = document.querySelector('#start-stage');
 
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 const mix = (from, to, t) => from + (to - from) * t;
@@ -298,6 +314,7 @@ function showMode(next) {
   overlay.dataset.mode = next;
   overlay.hidden = next === 'playing';
   action.hidden = next === 'clear';
+  stagePicker.hidden = next !== 'ready';
   control.hidden = next === 'ready';
   if (next === 'clear') {
     message.textContent = 'STAGE CLEAR';
@@ -387,9 +404,19 @@ function beginStage(retry = false) {
 
 function startGame() {
   if (mode !== 'ready' && mode !== 'over') return;
-  unlockAudio();
   const retry = mode === 'over';
-  if (!retry) stage = 1;
+  if (!retry) {
+    const selectedStage = startStageInput.valueAsNumber;
+    const valid = Number.isSafeInteger(selectedStage) && selectedStage >= 1;
+    startStageInput.setCustomValidity(valid ? '' : '開始ステージは1以上の整数を入力してください。');
+    if (!valid) {
+      startStageInput.reportValidity();
+      return;
+    }
+    stage = selectedStage;
+    startStageInput.blur();
+  }
+  unlockAudio();
   score = retry ? stageStartScore : 0;
   setPosition(ship, point(W / 2, CONFIG.playerY));
   updateAltitude();
@@ -466,10 +493,20 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) endPointer();
 });
 for (const name of ['selectstart', 'contextmenu']) {
-  document.addEventListener(name, event => event.preventDefault());
+  document.addEventListener(name, event => {
+    if (!event.target.closest('input')) event.preventDefault();
+  });
 }
+startStageInput.addEventListener('input', () => startStageInput.setCustomValidity(''));
+startStageInput.addEventListener('keydown', event => {
+  if (event.key === 'Enter') {
+    event.preventDefault();
+    startGame();
+  }
+});
 action.addEventListener('click', startGame);
-overlay.addEventListener('click', () => {
+overlay.addEventListener('click', event => {
+  if (event.target.closest('#stage-picker, #action')) return;
   if (mode === 'ready' || mode === 'over') startGame();
 });
 if (playerAltitudeLimit > 0) {
