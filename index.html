@@ -1033,7 +1033,8 @@ function bossShotHit(body, shot, nextY) {
       if (body.legHP[id] <= 0) continue;
       const joint = tankLegPose(body, id < 4 ? -1 : 1, id % 4).knee;
       if (Math.abs(shot.x - joint.x) > tank.jointHalfWidth + CONFIG.shotHalfSpread
-        || Math.abs(shot.z - joint.z) > tank.jointHalfHeight) continue;
+        // Articulated parts share the boss's combat height, like the other wireframe enemies.
+        || Math.abs(shot.z - body.z) > tank.jointHalfHeight) continue;
       const y = shotEntryY(shot.y, nextY, joint.y, tank.jointHalfDepth);
       if (y !== -Infinity && (!hit || y > hit.y)) hit = { y, legId: id };
     }
@@ -1958,29 +1959,19 @@ function tankLegPose(body, side, index) {
   const hip = tankHullPoint(body, side * 36, (index - 1.5) * CONFIG.tank.hipSpacing, -20);
   const foot = body.walk?.legs[(side > 0 ? 4 : 0) + index]?.foot
     ?? point(body.x + side * [142, 154, 154, 142][index], body.y + [-90, -34, 34, 90][index], CONFIG.gridZ);
-  const horizontal = Math.hypot(foot.x - hip.x, foot.y - hip.y);
-  const upperRadius = Math.sqrt(Math.max(0, CONFIG.tank.upperLeg ** 2 - (body.z - hip.z) ** 2));
-  const lowerRadius = Math.sqrt(Math.max(0, CONFIG.tank.lowerLeg ** 2 - (body.z - foot.z) ** 2));
-  if (horizontal > Math.abs(upperRadius - lowerRadius) && horizontal < upperRadius + lowerRadius) {
-    const dx = (foot.x - hip.x) / horizontal, dy = (foot.y - hip.y) / horizontal;
-    const along = (upperRadius ** 2 - lowerRadius ** 2 + horizontal ** 2) / (2 * horizontal);
-    const bend = Math.sqrt(Math.max(0, upperRadius ** 2 - along ** 2));
-    const direction = (-dy * side + dx * (index - 1.5) * 0.3) >= 0 ? 1 : -1;
-    const knee = point(hip.x + dx * along - dy * bend * direction,
-      hip.y + dy * along + dx * bend * direction, body.z);
-    return { hip, knee, foot };
-  }
   const dx = foot.x - hip.x, dy = foot.y - hip.y, dz = foot.z - hip.z;
   const distance = Math.hypot(dx, dy, dz);
   const ux = dx / distance, uy = dy / distance, uz = dz / distance;
   const { upperLeg, lowerLeg } = CONFIG.tank;
   const along = (upperLeg ** 2 - lowerLeg ** 2 + distance ** 2) / (2 * distance);
   const bend = Math.sqrt(Math.max(0, upperLeg ** 2 - along ** 2));
-  // Knees point outward and upward, rather than folding in one fixed vertical plane.
-  const pole = point(side * 0.45, (index - 1.5) * 0.12, 1);
-  const dot = pole.x * ux + pole.y * uy + pole.z * uz;
-  const bx = pole.x - dot * ux, by = pole.y - dot * uy, bz = pole.z - dot * uz;
-  const length = Math.hypot(bx, by, bz);
+  // Use world-up as the bend pole for every leg, including during turns and rebalancing.
+  // This selects the highest knee on the two-bone solution circle without flipping sideways.
+  let bx = -ux * uz, by = -uy * uz, bz = 1 - uz * uz;
+  let length = Math.hypot(bx, by, bz);
+  if (length < 0.000001) {
+    bx = side; by = 0; bz = 0; length = 1;
+  }
   const knee = point(hip.x + ux * along + bx * bend / length,
     hip.y + uy * along + by * bend / length, hip.z + uz * along + bz * bend / length);
   return { hip, knee, foot };
