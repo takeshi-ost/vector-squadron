@@ -140,6 +140,7 @@ const CONFIG = {
     armorScore: 100, coreScore: 2000
   },
   groundEnemy: {
+    enabled: false,
     contactRadius: 27, minZ: -50, maxZ: 50, spawnY: -55, firstSpawn: 0.8, minInterval: 2.4, maxInterval: 4.2,
     contactColor: '#ffe0ab'
   },
@@ -164,9 +165,10 @@ const FORMATION_LAYOUTS = [
 const WAVE_ORDER = ['formation', 'patrol', 'scatter', 'boss'];
 
 const BOSS_TYPES = [
-  { id: 'weak', laserInterval: 0.75, aimed: false },
-  { id: 'medium', laserInterval: 0.5, aimed: true },
-  { id: 'strong', laserInterval: 0.5, aimed: true, spreadInterval: 2, spreadSpeedScale: 0.5 }
+  { id: 'boss-0', strength: 0, laserInterval: 0.75, aimed: false },
+  { id: 'boss-1', strength: 1, laserInterval: 0.75, aimed: false, spreadInterval: 2, spreadSpeedScale: 0.5 },
+  { id: 'boss-2', strength: 2, laserInterval: 0.5, aimed: true },
+  { id: 'boss-3', strength: 3, laserInterval: 0.5, aimed: true, spreadInterval: 2, spreadSpeedScale: 0.5 }
 ];
 const BOSS_SPREAD = [-60, -30, 0, 30, 60].map(degrees => {
   const angle = degrees * Math.PI / 180;
@@ -787,6 +789,7 @@ function groundSectionRadius(role, z) {
 function updateGroundEnemies(dt) {
   const scroll = CONFIG.groundScrollSpeed * dt;
   groundDistance += scroll;
+  if (!CONFIG.groundEnemy.enabled) return;
   groundSpawnTimer -= dt;
   for (const enemy of groundEnemies) enemy.y += scroll;
   groundEnemies = groundEnemies.filter(enemy => enemy.y - groundSectionRadius(enemy.role, enemy.role.minZ) <= H + 40);
