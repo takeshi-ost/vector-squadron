@@ -105,6 +105,7 @@ const CONFIG = {
   shotHalfSpread: 11,
   shotSpeed: 950,
   maxShots: 8,
+  formationBlastDuration: 0.7,
   parentFormation: { chance: 0.5, scale: 1.5, health: 10, score: 1000 },
   columns: 6,
   depthRows: 2,
@@ -236,6 +237,7 @@ let groundEnemies = [];
 let shots = [];
 let enemyShots = [];
 let particles = [];
+let formationBlast = null;
 let pointer = null;
 let lastPointerX = 0;
 let lastPointerY = 0;
@@ -383,6 +385,7 @@ function startGame() {
   setPosition(ship, point(W / 2, CONFIG.playerY));
   updateAltitude();
   particles = [];
+  formationBlast = null;
   muzzle = flash = shake = shipBank = 0;
   pointer = null;
   updateControl();
@@ -1158,6 +1161,10 @@ function simulate(dt) {
     p.life -= dt;
   }
   particles = particles.filter(p => p.life > 0);
+  if (formationBlast) {
+    formationBlast.age += dt;
+    if (formationBlast.age >= CONFIG.formationBlastDuration) formationBlast = null;
+  }
 
   if (mode === 'clear') {
     clearTimer -= dt;
@@ -1178,6 +1185,7 @@ function simulate(dt) {
   }
 
   shotTimer = Math.max(0, shotTimer - dt);
+  let lastParentDefeated = null;
   for (const shot of shots) {
     const nextY = shot.y - CONFIG.shotSpeed * dt;
     const hit = boss ? bossShotHit(boss, shot, nextY)
@@ -1209,6 +1217,7 @@ function simulate(dt) {
       burst(enemy, '#fff4d7', 6);
       sound(380, 245, 0.09, 0.05, 'square');
     } else {
+      if (enemy.parent) lastParentDefeated = point(enemy.x, enemy.y, enemy.z);
       score += enemy.role.score;
       updateHud();
       burst(enemy, enemy.role.color, 21);
@@ -1218,7 +1227,10 @@ function simulate(dt) {
   }
   shots = shots.filter(shot => !shot.spent && shot.y > -18);
   if (shotTimer <= 0) fireNow();
-  if (parentFormation && enemies.filter(enemy => enemy.parent).every(enemy => enemy.health <= 0)) {
+  if (lastParentDefeated && parentFormation && enemies.filter(enemy => enemy.parent).every(enemy => enemy.health <= 0)) {
+    formationBlast = { ...lastParentDefeated, age: 0 };
+    shake = 9;
+    sound(100, 25, 0.55, 0.13, 'sawtooth');
     for (const enemy of enemies) {
       if (enemy.health <= 0) continue;
       enemy.health = 0;
@@ -1640,6 +1652,25 @@ function drawBoss(body) {
   ctx.restore();
 }
 
+function drawFormationBlast() {
+  if (!formationBlast) return;
+  const center = project(formationBlast.x, formationBlast.y, formationBlast.z);
+  const progress = formationBlast.age / CONFIG.formationBlastDuration;
+  const farthestCorner = Math.hypot(Math.max(center.x, W - center.x), Math.max(center.y, H - center.y));
+  const radius = (farthestCorner + 95) * (1 - (1 - progress) ** 2);
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  ctx.globalAlpha = 1 - clamp((progress - 0.65) / 0.35, 0, 1);
+  ctx.shadowColor = '#f4faff';
+  ctx.shadowBlur = 20;
+  ctx.strokeStyle = '#dcdcdc';
+  ctx.lineWidth = mix(18, 4, progress);
+  ctx.beginPath();
+  ctx.arc(center.x, center.y, radius, 0, TAU);
+  ctx.stroke();
+  ctx.restore();
+}
+
 function draw() {
   backdrop();
   ctx.save();
@@ -1709,6 +1740,7 @@ function draw() {
     const size = p.size * fragment.scale;
     ctx.fillRect(fragment.x, fragment.y, size, size);
   }
+  drawFormationBlast();
   ctx.restore();
   if (flash > 0) {
     ctx.fillStyle = `rgba(255, 103, 135, ${flash * 1.1})`;
