@@ -105,6 +105,7 @@ const CONFIG = {
   shotHalfSpread: 11,
   shotSpeed: 950,
   maxShots: 8,
+  parentFormation: { chance: 0.5, scale: 1.5, health: 10, score: 1000 },
   columns: 6,
   depthRows: 2,
   altitudeLayers: [
@@ -219,6 +220,8 @@ let attackTimer = 0;
 let wave = 'formation';
 let patrol = null;
 let formationLayout = FORMATION_LAYOUTS[0];
+let parentFormation = false;
+let formationDepthRows = CONFIG.depthRows;
 let rotors = [];
 let boss = null;
 let clearTimer = 0;
@@ -332,12 +335,16 @@ function beginStage(retry = false) {
   }) : [];
   if (!retry) {
     patrol = wave === 'patrol' ? buildPatrol() : null;
-    if (wave === 'formation') formationLayout = FORMATION_LAYOUTS[Math.floor(Math.random() * FORMATION_LAYOUTS.length)];
+    if (wave === 'formation') {
+      formationLayout = FORMATION_LAYOUTS[Math.floor(Math.random() * FORMATION_LAYOUTS.length)];
+      parentFormation = Math.random() < CONFIG.parentFormation.chance;
+    } else parentFormation = false;
   }
   attackTimer = wave === 'formation' ? diveInterval() : 0;
   shots = [];
   enemyShots = [];
-  enemies = boss || wave === 'rotor' ? [] : Array.from({ length: CONFIG.depthRows }, (_, row) =>
+  formationDepthRows = CONFIG.depthRows * (parentFormation ? 2 : 1);
+  enemies = boss || wave === 'rotor' ? [] : Array.from({ length: formationDepthRows }, (_, row) =>
     Array.from({ length: CONFIG.columns }, (_, column) => {
       const side = column < CONFIG.columns / 2 ? -1 : 1;
       const columnsOnSide = side < 0 ? Math.ceil(CONFIG.columns / 2) : Math.floor(CONFIG.columns / 2);
@@ -352,6 +359,17 @@ function beginStage(retry = false) {
       });
     }).flat()
   ).flat();
+  if (parentFormation) {
+    const role = { ...CONFIG.altitudeLayers[0], health: CONFIG.parentFormation.health, score: CONFIG.parentFormation.score };
+    for (const side of [-1, 1]) {
+      enemies.push({
+        parent: true, scale: CONFIG.parentFormation.scale, side,
+        row: 0, column: side < 0 ? 2 : 3, layer: 0, role,
+        health: role.health, delay: 0, angle: 0, pitch: 0,
+        x: side < 0 ? -34 : W + 34, y: 86, z: 0, state: 'waiting', hit: 0
+      });
+    }
+  }
   showMode('playing');
   updateHud();
 }
@@ -496,18 +514,20 @@ function flightAltitude(z) {
 }
 
 function slot(enemy) {
+  const sway = Math.sin(stageTime * CONFIG.swayRate) * CONFIG.sway;
+  if (enemy.parent) return point(W / 2 + enemy.side * 58 + sway, 78, 0);
   const columnOffset = enemy.column - (CONFIG.columns - 1) / 2;
-  const row = enemy.layer * CONFIG.depthRows + enemy.row;
+  const row = enemy.layer * formationDepthRows + enemy.row;
   const [dx, dy] = formationLayout(columnOffset, row);
-  const x = W / 2 + columnOffset * CONFIG.slotGapX + Math.sin(stageTime * CONFIG.swayRate) * CONFIG.sway + dx;
+  const x = W / 2 + columnOffset * CONFIG.slotGapX + sway + dx;
   if (CONFIG.altitudeScale === 0) {
-    return point(x, CONFIG.formationY + row * CONFIG.planarSlotGapY + dy);
+    return point(x, CONFIG.formationY + row * CONFIG.planarSlotGapY / (parentFormation ? 2 : 1) + dy);
   }
   const wingRise = 6 * (Math.abs(columnOffset) - 1.5);
   // Offset the layers slightly so their outlines show through the formation.
   const layerOffset = (enemy.layer - (CONFIG.altitudeLayers.length - 1) / 2) * 14;
   const formationLift = Math.sin(stageTime * CONFIG.swayRate * 0.75) * 5;
-  return point(x + layerOffset, CONFIG.formationY + enemy.row * CONFIG.slotGapY + dy,
+  return point(x + layerOffset, CONFIG.formationY + enemy.row * CONFIG.slotGapY / (parentFormation ? 2 : 1) + dy,
     flightAltitude(enemy.role.altitude + wingRise + formationLift));
 }
 
@@ -742,7 +762,7 @@ function updateWaveAttack(dt) {
     if (enemies.some(enemy => enemy.state === 'waiting' || enemy.state === 'entering')) return;
     attackTimer -= dt;
     if (attackTimer > 0) return;
-    const group = enemies.filter(enemy => enemy.state === 'formation');
+    const group = enemies.filter(enemy => enemy.state === 'formation' && !enemy.parent);
     const count = Math.min(group.length, Math.random() < Math.min(0.32 + stage * 0.055, 0.8) ? 2 : 1);
     for (let i = 0; i < count; i++) {
       startDive(group.splice(Math.floor(Math.random() * group.length), 1)[0]);
@@ -837,7 +857,7 @@ function nearestSafeX(x, previousX, blocked, minX, maxX) {
 
 function placeFlyingEnemy(enemy, route, dt) {
   const tuning = CONFIG.enemyDetour;
-  const bodyRadius = CONFIG.enemyRadius * CONFIG.hitScale;
+  const bodyRadius = CONFIG.enemyRadius * (enemy.scale ?? 1) * CONFIG.hitScale;
   const plannedSpeed = (route.y - (enemy.routeY ?? route.y)) / dt;
   enemy.routeY = route.y;
 
@@ -1112,9 +1132,10 @@ function firstShotHit(shot, nextY) {
   for (const enemy of enemies) {
     if (enemy.health <= 0 || enemy.state === 'waiting'
       || Math.abs(shot.z - enemy.z) > CONFIG.playerShotAltitudeTolerance) continue;
+    const hitRadius = (radius - 2) * (enemy.scale ?? 1) + 2;
     const dx = Math.max(0, Math.abs(shot.x - enemy.x) - CONFIG.shotHalfSpread);
-    if (dx > radius) continue;
-    const halfDepth = Math.sqrt(radius ** 2 - dx ** 2);
+    if (dx > hitRadius) continue;
+    const halfDepth = Math.sqrt(hitRadius ** 2 - dx ** 2);
     const y = shotEntryY(shot.y, nextY, enemy.y, halfDepth);
     if (y > nearestY) {
       nearestY = y;
@@ -1197,6 +1218,15 @@ function simulate(dt) {
   }
   shots = shots.filter(shot => !shot.spent && shot.y > -18);
   if (shotTimer <= 0) fireNow();
+  if (parentFormation && enemies.filter(enemy => enemy.parent).every(enemy => enemy.health <= 0)) {
+    for (const enemy of enemies) {
+      if (enemy.health <= 0) continue;
+      enemy.health = 0;
+      score += enemy.role.score;
+      burst(enemy, enemy.role.color, 8);
+    }
+    updateHud();
+  }
   enemies = enemies.filter(enemy => enemy.health > 0);
 
   for (const bullet of enemyShots) {
@@ -1214,7 +1244,7 @@ function simulate(dt) {
   const playerHitRadius = CONFIG.shipRadius * CONFIG.hitScale;
   if (enemyShots.some(bullet => enemyShotHitsShip(bullet, playerHitRadius + 4))
     || enemies.some(enemy => enemy.state !== 'waiting'
-      && collide(ship, enemy, playerHitRadius + CONFIG.enemyRadius * CONFIG.hitScale, CONFIG.shipAltitudeTolerance))
+      && collide(ship, enemy, playerHitRadius + CONFIG.enemyRadius * (enemy.scale ?? 1) * CONFIG.hitScale, CONFIG.shipAltitudeTolerance))
     || groundEnemies.some(enemy => hitsGround(ship, enemy, playerHitRadius))
     || rotors.some(body => rotorHitsShip(body, ship, playerHitRadius))) {
     lose();
@@ -1376,6 +1406,10 @@ const ENEMY_MESHES = [
 ].map(vertices => ({ vertices, hull: ENEMY_HULL, detail: ENEMY_PANEL }));
 
 function modelPoint(actor, pose, [x, y, z]) {
+  const size = actor.scale ?? 1;
+  x *= size;
+  y *= size;
+  z *= size;
   const across = x * pose.rollCos - z * pose.rollSin;
   const up = x * pose.rollSin + z * pose.rollCos;
   const forward = y * pose.pitchCos - up * pose.pitchSin;
