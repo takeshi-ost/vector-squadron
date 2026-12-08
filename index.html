@@ -1641,6 +1641,31 @@ const BOSS_WING = {
 };
 const BOSS_LEFT_WING = { ...BOSS_WING, vertices: BOSS_WING.vertices.map(([x, y, z]) => [-x, y, z]) };
 
+function tankLegPose(time, side, index) {
+  const phase = (time / 1.25 + (index % 2) * 0.5 + (side > 0 ? 0.5 : 0)) % 1;
+  const stance = 0.64;
+  const swing = Math.max(0, (phase - stance) / (1 - stance));
+  const smoothSwing = swing * swing * (3 - 2 * swing);
+  const stride = phase < stance ? mix(-18, 18, phase / stance) : mix(18, -18, smoothSwing);
+  const y = -63 + index * 42;
+  const hip = point(side * 36, y * 0.7, -20);
+  const foot = point(side * (110 + Math.sin(index * 1.3) * 8),
+    y + stride, CONFIG.gridZ + Math.sin(swing * Math.PI) * 22);
+  const dx = foot.x - hip.x, dy = foot.y - hip.y, dz = foot.z - hip.z;
+  const distance = Math.hypot(dx, dy, dz);
+  const ux = dx / distance, uy = dy / distance, uz = dz / distance;
+  const upperLength = 50, lowerLength = 55;
+  const along = (upperLength ** 2 - lowerLength ** 2 + distance ** 2) / (2 * distance);
+  const bend = Math.sqrt(Math.max(0, upperLength ** 2 - along ** 2));
+  const upLength = Math.hypot(-ux * uz, -uy * uz, 1 - uz * uz);
+  const knee = point(
+    hip.x + ux * along - ux * uz * bend / upLength,
+    hip.y + uy * along - uy * uz * bend / upLength,
+    hip.z + uz * along + (1 - uz * uz) * bend / upLength
+  );
+  return { hip, knee, foot };
+}
+
 function drawTank(body) {
   const alpha = fieldAlpha(body.x, body.y);
   if (body.coreHP <= 0 || alpha <= 0) return;
@@ -1655,17 +1680,25 @@ function drawTank(body) {
   ctx.save();
   ctx.globalAlpha = alpha;
   ctx.lineWidth = 1.6;
-  // Eight articulated legs, with alternating knee lift and planted feet.
   for (const side of [-1, 1]) {
     for (let i = 0; i < 4; i++) {
-      const y = -63 + i * 42;
-      const lift = Math.max(0, Math.sin(body.activeTime * 3.5 + i * Math.PI + (side > 0 ? Math.PI : 0))) * 8;
-      const hip = at(side * 36, y * 0.7, -20);
-      const knee = at(side * (85 + Math.sin(i * 1.3) * 9), y, -19 + lift);
-      const foot = at(side * (114 + Math.sin(i * 1.3) * 14), y + 15, -50 + lift);
-      strokeWire(hip, knee);strokeWire(knee, foot);
-      strokeWire(at(side * 40, y * 0.7 + 8, -27), knee);
-      closed([foot, at(side * 125, y + 21, -50 + lift), at(side * 113, y + 28, -50 + lift)]);
+      const { hip, knee, foot } = tankLegPose(body.activeTime, side, i);
+      const joints = [hip, knee, foot];
+      for (let segment = 0; segment < 2; segment++) {
+        const a = joints[segment], b = joints[segment + 1];
+        const rail = p => [at(p.x, p.y - 2.5, p.z), at(p.x, p.y + 2.5, p.z)];
+        const start = rail(a), end = rail(b);
+        closed([start[0], end[0], end[1], start[1]]);
+      }
+      const joint = [
+        at(knee.x - 4, knee.y, knee.z), at(knee.x, knee.y - 4, knee.z),
+        at(knee.x + 4, knee.y, knee.z), at(knee.x, knee.y + 4, knee.z)
+      ];
+      closed(joint);
+      const cap = at(knee.x, knee.y, knee.z + 4);
+      for (const vertex of joint) strokeWire(vertex, cap);
+      closed([at(foot.x - 7, foot.y - 6, foot.z), at(foot.x + 7, foot.y - 6, foot.z),
+        at(foot.x + 7, foot.y + 9, foot.z), at(foot.x - 7, foot.y + 9, foot.z)]);
     }
   }
   const top = [[-38,-68], [38,-68], [48,-35], [45,55], [25,78], [-25,78], [-45,55], [-48,-35]];
