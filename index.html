@@ -145,6 +145,7 @@ const CONFIG = {
     health: 50, turretRadius: 34, turretBottom: -12, turretTop: 20, laserInterval: 0.75,
     upperLeg: 100, lowerLeg: 110, stepPeriod: 1.05, stanceFraction: 0.62, stepLift: 48,
     bodyDepthScale: 0.65, hipSpacing: 16,
+    legHP: 10, jointHalfWidth: 7, jointHalfDepth: 7.5, jointHalfHeight: 7.5, legScore: 150,
     walkSway: 64, walkSurge: 18, bodyBob: 8, bodyRoll: 0.12, bodyPitch: 0.08
   },
   groundEnemy: {
@@ -921,6 +922,8 @@ function createBoss(type = scheduledBossType()) {
     ...point(W / 2, -38), type, activeTime: 0, fireTimer: 1.15, flash: 0, turretAngle: 0,
     spreadTimer: type.spreadInterval ?? Infinity,
     coreHP: type.tank ? CONFIG.tank.health : rules.coreHP,
+    legHP: type.tank ? Array(8).fill(CONFIG.tank.legHP) : null,
+    legFlash: type.tank ? Array(8).fill(0) : null,
     armor: type.tank ? [] : Array.from({ length: rules.armorLayers }, (_, i) => ({
       y: rules.firstArmorY + i * rules.armorSpacing, hp: rules.armorHP
     }))
@@ -931,10 +934,20 @@ function bossGun(body, side) {
   return point(body.x + side * CONFIG.boss.gunX, body.y + CONFIG.boss.gunY, body.z);
 }
 
+function tankCentre(body) {
+  return point(body.x + (body.walk?.supportX ?? 0), body.y + (body.walk?.supportY ?? 0), body.z);
+}
+
+function aimTankTurret(body) {
+  const centre = tankCentre(body);
+  body.turretAngle = Math.atan2(centre.x - ship.x, ship.y - centre.y);
+}
+
 function tankPoint(body, x, y, z) {
   const cos = Math.cos(body.turretAngle);
   const sin = Math.sin(body.turretAngle);
-  return point(body.x + x * cos - y * sin, body.y + x * sin + y * cos, body.z + z);
+  const centre = tankCentre(body);
+  return point(centre.x + x * cos - y * sin, centre.y + x * sin + y * cos, centre.z + z);
 }
 
 function fireBossLasers(body) {
@@ -962,13 +975,14 @@ function fireBossSpread(body) {
 
 function updateBoss(dt) {
   const rules = CONFIG.boss;
-  groundDistance += CONFIG.groundScrollSpeed * dt;
+  const mobility = boss.type.tank ? tankMobility(boss) : 1;
+  groundDistance += CONFIG.groundScrollSpeed * mobility * dt;
   boss.flash = Math.max(0, boss.flash - dt);
-  if (boss.type.tank) boss.turretAngle = Math.atan2(boss.x - ship.x, ship.y - boss.y);
+  if (boss.type.tank) aimTankTurret(boss);
   const previousX = boss.x, previousY = boss.y;
-  if (boss.y < rules.arrivalY) {
+  if (boss.y < rules.arrivalY && mobility > 0) {
     if (boss.type.tank) {
-      boss.entryTime = (boss.entryTime ?? 0) + dt;
+      boss.entryTime = (boss.entryTime ?? 0) + dt * mobility;
       const t = clamp(boss.entryTime / 3.2, 0, 1);
       boss.y = mix(-38, rules.arrivalY, t * t * (3 - 2 * t));
     } else {
@@ -977,15 +991,17 @@ function updateBoss(dt) {
     if (boss.type.tank) updateTankWalk(boss, dt, previousX, previousY);
     return;
   }
-  boss.activeTime += dt;
+  boss.activeTime += dt * mobility;
   if (boss.type.tank) {
-    boss.x = W / 2 + Math.sin(boss.activeTime * 0.9) * CONFIG.tank.walkSway;
-    boss.y = rules.arrivalY + (1 - Math.cos(boss.activeTime * 0.8)) * CONFIG.tank.walkSurge;
+    if (mobility > 0) {
+      boss.x = W / 2 + Math.sin(boss.activeTime * 0.9) * CONFIG.tank.walkSway;
+      boss.y = rules.arrivalY + (1 - Math.cos(boss.activeTime * 0.8)) * CONFIG.tank.walkSurge;
+    }
     updateTankWalk(boss, dt, previousX, previousY);
   } else {
     boss.x = W / 2 + Math.sin(boss.activeTime * 1.16) * rules.sway;
   }
-  if (boss.type.tank) boss.turretAngle = Math.atan2(boss.x - ship.x, ship.y - boss.y);
+  if (boss.type.tank) aimTankTurret(boss);
   boss.fireTimer -= dt;
   if (boss.fireTimer <= 0) {
     fireBossLasers(boss);
@@ -1005,11 +1021,23 @@ function bossShotHit(body, shot, nextY) {
   const dx = Math.max(0, Math.abs(shot.x - body.x) - CONFIG.shotHalfSpread);
   if (body.type.tank) {
     const tank = CONFIG.tank;
-    if (shot.z < body.z + tank.turretBottom || shot.z > body.z + tank.turretTop
-      || dx > tank.turretRadius) return null;
-    const depth = Math.sqrt(tank.turretRadius ** 2 - dx ** 2);
-    const y = shotEntryY(shot.y, nextY, body.y, depth);
-    return y === -Infinity ? null : { y };
+    const centre = tankCentre(body);
+    const coreDX = Math.max(0, Math.abs(shot.x - centre.x) - CONFIG.shotHalfSpread);
+    let hit = null;
+    if (shot.z >= body.z + tank.turretBottom && shot.z <= body.z + tank.turretTop && coreDX <= tank.turretRadius) {
+      const depth = Math.sqrt(tank.turretRadius ** 2 - coreDX ** 2);
+      const y = shotEntryY(shot.y, nextY, centre.y, depth);
+      if (y !== -Infinity) hit = { y };
+    }
+    for (let id = 0; id < 8; id++) {
+      if (body.legHP[id] <= 0) continue;
+      const joint = tankLegPose(body, id < 4 ? -1 : 1, id % 4).knee;
+      if (Math.abs(shot.x - joint.x) > tank.jointHalfWidth + CONFIG.shotHalfSpread
+        || Math.abs(shot.z - joint.z) > tank.jointHalfHeight) continue;
+      const y = shotEntryY(shot.y, nextY, joint.y, tank.jointHalfDepth);
+      if (y !== -Infinity && (!hit || y > hit.y)) hit = { y, legId: id };
+    }
+    return hit;
   }
   const dz = Math.abs(shot.z - body.z);
   const layer = body.armor.at(-1);
@@ -1026,6 +1054,24 @@ function bossShotHit(body, shot, nextY) {
 
 function damageBoss(hit, shot) {
   const rules = CONFIG.boss;
+  if (hit.legId !== undefined) {
+    const id = hit.legId;
+    if (boss.legHP[id] <= 0) return;
+    boss.legFlash[id] = 0.12;
+    if (--boss.legHP[id] === 0) {
+      const pose = tankLegPose(boss, id < 4 ? -1 : 1, id % 4);
+      burst(pose.knee, '#dcdcdc', 26);
+      burst(pose.foot, '#dcdcdc', 14);
+      score += CONFIG.tank.legScore;
+      shake = Math.max(shake, 4);
+      sound(190, 65, 0.24, 0.055, 'triangle');
+    } else {
+      burst(shot, '#dcdcdc', 4);
+      sound(350, 230, 0.05, 0.025, 'square');
+    }
+    updateHud();
+    return;
+  }
   boss.flash = 0.12;
   if (hit.layer) {
     if (--hit.layer.hp === 0) {
@@ -1039,7 +1085,7 @@ function damageBoss(hit, shot) {
     }
   } else if (--boss.coreHP === 0) {
     score += rules.coreScore;
-    burst(boss, '#dcdcdc', 55);
+    burst(boss.type.tank ? tankCentre(boss) : boss, '#dcdcdc', 55);
     shake = 10;
     sound(155, 39, 0.55, 0.10, 'sawtooth');
   } else {
@@ -1660,6 +1706,159 @@ const BOSS_WING = {
 };
 const BOSS_LEFT_WING = { ...BOSS_WING, vertices: BOSS_WING.vertices.map(([x, y, z]) => [-x, y, z]) };
 
+function tankLivingLegs(body) {
+  return Array.from({ length: 8 }, (_, id) => id).filter(id => body.legHP[id] > 0);
+}
+
+function tankMobility(body) {
+  const count = tankLivingLegs(body).length;
+  return count <= 2 ? 0 : 0.45 + (count - 2) / 6 * 0.55;
+}
+
+function tankRebalanceLayout(body) {
+  const walk = body.walk, living = tankLivingLegs(body);
+  const signature = living.join(',');
+  if (walk.layoutSignature === signature) return;
+  walk.layoutSignature = signature;
+  walk.pendingStep = null;
+  walk.adapted = living.length < 8;
+  if (!walk.adapted || !living.length) return;
+  const sorted = living.map(id => {
+    const leg = walk.legs[id];
+    return { id, angle: Math.atan2([-90, -34, 34, 90][leg.index], leg.side * [142,154,154,142][leg.index]) };
+  }).sort((a,b) => a.angle - b.angle);
+  // Preserve the circular leg order while spreading surviving contacts around the centre of mass.
+  let bestCost = Infinity, bestAngle = 0;
+  for (let sample = 0; sample < 128; sample++) {
+    const angle = sample * TAU / 128;
+    const cost = sorted.reduce((sum, item, rank) => {
+      const delta = angle + rank * TAU / living.length - item.angle;
+      return sum + 1 - Math.cos(delta);
+    }, 0);
+    if (cost < bestCost) { bestCost = cost; bestAngle = angle; }
+  }
+  sorted.forEach((item, rank) => {
+    const leg = walk.legs[item.id], angle = bestAngle + rank * TAU / living.length;
+    leg.restX = Math.cos(angle) * 122;
+    leg.restY = Math.sin(angle) * 88;
+    leg.wait = 0;
+    if (leg.swinging) {
+      leg.from = { ...leg.foot };
+      leg.elapsed = 0;
+      leg.duration = 0.3;
+      const rest = tankFootRest(body, leg.side, leg.index);
+      leg.target = point(rest.x, rest.y, CONFIG.gridZ);
+    }
+  });
+}
+
+function tankSupportPoint(body, contacts) {
+  if (!contacts.length) return point(body.x, body.y);
+  const cross = (a,b,c) => (b.x-a.x)*(c.y-a.y)-(b.y-a.y)*(c.x-a.x);
+  const sorted = [...contacts].sort((a,b)=>a.x-b.x || a.y-b.y);
+  const lower = [], upper = [];
+  for (const p of sorted) { while(lower.length>1 && cross(lower.at(-2),lower.at(-1),p)<=0)lower.pop();lower.push(p); }
+  for (const p of [...sorted].reverse()) { while(upper.length>1 && cross(upper.at(-2),upper.at(-1),p)<=0)upper.pop();upper.push(p); }
+  const hull = sorted.length === 1 ? sorted : lower.slice(0,-1).concat(upper.slice(0,-1));
+  const centre = point(contacts.reduce((s,p)=>s+p.x,0)/contacts.length,contacts.reduce((s,p)=>s+p.y,0)/contacts.length);
+  const origin = point(body.x,body.y);
+  let nearest = hull[0], best = Infinity;
+  const inside = hull.length >= 3 && hull.every((p,i)=>cross(p,hull[(i+1)%hull.length],origin)>=0);
+  if (inside) nearest = origin;
+  else for(let i=0;i<hull.length;i++) {
+    const a=hull[i],b=hull[(i+1)%hull.length],dx=b.x-a.x,dy=b.y-a.y;
+    const t=clamp(((origin.x-a.x)*dx+(origin.y-a.y)*dy)/(dx*dx+dy*dy || 1),0,1);
+    const p=point(a.x+dx*t,a.y+dy*t),d=(p.x-origin.x)**2+(p.y-origin.y)**2;
+    if(d<best){best=d;nearest=p;}
+  }
+  return point(mix(nearest.x,centre.x,0.18),mix(nearest.y,centre.y,0.18));
+}
+
+function tankConstrainSupport(body, x, y, living) {
+  const walk = body.walk;
+  // The new weight shift must keep every surviving leg within its two-bone reach.
+  for (let pass = 0; pass < 12; pass++) for (const id of living) {
+    const leg = walk.legs[id];
+    const hip = tankHullPoint(body, leg.side * 36, (leg.index - 1.5) * CONFIG.tank.hipSpacing, -20);
+    const centreX = leg.foot.x - hip.x + (walk.supportX ?? 0);
+    const centreY = leg.foot.y - hip.y + (walk.supportY ?? 0);
+    const reach = CONFIG.tank.upperLeg + CONFIG.tank.lowerLeg - 3;
+    const radius = Math.sqrt(Math.max(1, reach ** 2 - (leg.foot.z - hip.z) ** 2));
+    const distance = Math.hypot(x - centreX, y - centreY);
+    if (distance > radius) {
+      x = centreX + (x - centreX) * radius / distance;
+      y = centreY + (y - centreY) * radius / distance;
+    }
+    const foldedReach = Math.abs(CONFIG.tank.upperLeg - CONFIG.tank.lowerLeg) + 2;
+    const innerRadius = Math.sqrt(Math.max(0, foldedReach ** 2 - (leg.foot.z - hip.z) ** 2));
+    if (distance < innerRadius) {
+      const dx = distance > 0.001 ? (x - centreX) / distance : leg.side;
+      const dy = distance > 0.001 ? (y - centreY) / distance : 0;
+      x = centreX + dx * innerRadius;
+      y = centreY + dy * innerRadius;
+    }
+  }
+  return point(x,y);
+}
+
+function updateTankAdaptiveFeet(body, dt, vx, relativeY, period, groundSpeed) {
+  const walk=body.walk,rules=CONFIG.tank,living=tankLivingLegs(body);
+  const settled=living.length<=2;
+  for(const id of living) {
+    const leg=walk.legs[id];
+    leg.foot.y+=groundSpeed*dt;
+    leg.wait=(leg.wait??0)+dt;
+    if(!leg.swinging)continue;
+    leg.from.y+=groundSpeed*dt;leg.target.y+=groundSpeed*dt;
+    leg.elapsed=(leg.elapsed??0)+dt;
+    const u=clamp(leg.elapsed/leg.duration,0,1),eased=u*u*u*(10+u*(-15+6*u));
+    const lift=Math.sin(Math.PI*u)**2;
+    leg.foot=point(mix(leg.from.x,leg.target.x,eased),mix(leg.from.y,leg.target.y,eased),
+      mix(leg.from.z,CONFIG.gridZ,eased)+lift*rules.stepLift*0.85);
+    if(u>=1){leg.swinging=false;leg.wait=0;}
+  }
+  const airborne=living.filter(id=>walk.legs[id].swinging).length;
+  // Keep at least three supports until only three legs remain, then use a two-foot balance.
+  const maxAirborne = living.length >= 5 ? 2 : 1;
+  if(walk.pendingStep && !living.includes(walk.pendingStep.id))walk.pendingStep=null;
+  if(!settled && !walk.pendingStep && airborne<maxAirborne) {
+    const candidates=living.filter(id=>!walk.legs[id].swinging).map(id=>{
+      const leg=walk.legs[id],rest=tankFootRest(body,leg.side,leg.index);
+      const error=Math.hypot(leg.foot.x-rest.x,leg.foot.y-rest.y);
+      return {id,error,priority:error+(settled?0:leg.wait*25)};
+    }).filter(c=>c.error>(settled?9:25) || (!settled&&walk.legs[c.id].wait>period*0.8)).sort((a,b)=>b.priority-a.priority);
+    if(candidates.length)walk.pendingStep={id:candidates[0].id,age:0};
+  }
+  // Shift the chassis onto the next support polygon before releasing a planted foot.
+  const contacts=living.filter(id=>!walk.legs[id].swinging && id!==walk.pendingStep?.id).map(id=>walk.legs[id].foot);
+  const support=tankSupportPoint(body,contacts);
+  const response=1-Math.exp(-18*dt);
+  const goalX=clamp(support.x-body.x,-95,95),goalY=clamp(support.y-body.y,-90,90);
+  const shift=tankConstrainSupport(body,mix(walk.supportX??0,goalX,response),
+    mix(walk.supportY??0,goalY,response),living);
+  walk.supportX=shift.x;
+  walk.supportY=shift.y;
+  if(walk.pendingStep) {
+    const pending=walk.pendingStep;
+    pending.age+=dt;
+    const ready=Math.hypot(goalX-walk.supportX,goalY-walk.supportY)<8;
+    if(ready || pending.age>0.35) {
+      const leg=walk.legs[pending.id],rest=tankFootRest(body,leg.side,leg.index);
+      leg.swinging=true;leg.from={...leg.foot};leg.elapsed=0;
+      leg.duration=settled?0.38:0.22;
+      const lead=settled?0:0.38;
+      leg.target=point(rest.x+vx*lead,rest.y+relativeY*lead,CONFIG.gridZ);
+      const hip=tankHullPoint(body,leg.side*36,(leg.index-1.5)*rules.hipSpacing,-20);
+      const distance=Math.hypot(leg.target.x-hip.x,leg.target.y-hip.y);
+      if(distance>172) {
+        leg.target.x=hip.x+(leg.target.x-hip.x)*172/distance;
+        leg.target.y=hip.y+(leg.target.y-hip.y)*172/distance;
+      }
+      walk.pendingStep=null;
+    }
+  }
+}
+
 // Chassis motion and foot contacts live in world space, independently of the aiming turret.
 function tankHullPoint(body, x, y, z) {
   const walk = body.walk;
@@ -1668,18 +1867,23 @@ function tankHullPoint(body, x, y, z) {
   const rz = -x * Math.sin(roll) + z * Math.cos(roll);
   const ry = y * Math.cos(pitch) - rz * Math.sin(pitch);
   const height = y * Math.sin(pitch) + rz * Math.cos(pitch);
-  return point(body.x + rx * Math.cos(yaw) - ry * Math.sin(yaw),
-    body.y + rx * Math.sin(yaw) + ry * Math.cos(yaw), body.z + height + (walk?.bob ?? 0));
+  return point(body.x + (walk?.supportX ?? 0) + rx * Math.cos(yaw) - ry * Math.sin(yaw),
+    body.y + (walk?.supportY ?? 0) + rx * Math.sin(yaw) + ry * Math.cos(yaw), body.z + height + (walk?.bob ?? 0));
 }
 
 function tankFootRest(body, side, index) {
-  return tankHullPoint(body, side * [142, 154, 154, 142][index], [-90, -34, 34, 90][index], CONFIG.gridZ);
+  const leg = body.walk?.legs[(side > 0 ? 4 : 0) + index];
+  const p = tankHullPoint(body, leg?.restX ?? side * [142, 154, 154, 142][index],
+    leg?.restY ?? [-90, -34, 34, 90][index], CONFIG.gridZ);
+  p.x -= body.walk?.supportX ?? 0;
+  p.y -= body.walk?.supportY ?? 0;
+  return p;
 }
 
 function updateTankWalk(body, dt, previousX, previousY) {
   const rules = CONFIG.tank;
   const vx = (body.x - previousX) / dt, vy = (body.y - previousY) / dt;
-  const groundSpeed = CONFIG.groundScrollSpeed;
+  const groundSpeed = CONFIG.groundScrollSpeed * tankMobility(body);
   const relativeY = vy - groundSpeed;
   const speed = Math.hypot(vx, relativeY);
   if (!body.walk) body.walk = { phase: 0, yaw: 0, roll: 0, pitch: 0, bob: 0, legs: [] };
@@ -1692,9 +1896,22 @@ function updateTankWalk(body, dt, previousX, previousY) {
   const response = 1 - Math.exp(-8 * dt);
   const yaw = clamp(Math.atan2(vx, Math.max(40, -relativeY)) * 0.45, -0.32, 0.32);
   walk.yaw = mix(walk.yaw, yaw, response);
-  walk.roll = mix(walk.roll, Math.sin(beat) * rules.bodyRoll - vx * 0.00065, response);
-  walk.pitch = mix(walk.pitch, Math.cos(beat * 2 + 0.6) * rules.bodyPitch, response);
-  walk.bob = mix(walk.bob, Math.cos(beat * 2) * rules.bodyBob, response);
+  const mobility = tankMobility(body);
+  walk.roll = mix(walk.roll, mobility > 0 ? Math.sin(beat) * rules.bodyRoll - vx * 0.00065 : 0, response);
+  walk.pitch = mix(walk.pitch, mobility > 0 ? Math.cos(beat * 2 + 0.6) * rules.bodyPitch : 0, response);
+  walk.bob = mix(walk.bob, mobility > 0 ? Math.cos(beat * 2) * rules.bodyBob : -8, response);
+  for (let id = 0; id < 8; id++) {
+    body.legFlash[id] = Math.max(0, body.legFlash[id] - dt);
+    if (!walk.legs[id]) {
+      const side = id < 4 ? -1 : 1, index = id % 4, rest = tankFootRest(body, side, index);
+      walk.legs[id] = { side, index, swinging: false, foot: point(rest.x, rest.y, CONFIG.gridZ) };
+    }
+  }
+  tankRebalanceLayout(body);
+  if (walk.adapted) {
+    updateTankAdaptiveFeet(body, dt, vx, relativeY, period, groundSpeed);
+    return;
+  }
 
   for (const side of [-1, 1]) for (let index = 0; index < 4; index++) {
     const id = (side > 0 ? 4 : 0) + index;
@@ -1741,6 +1958,18 @@ function tankLegPose(body, side, index) {
   const hip = tankHullPoint(body, side * 36, (index - 1.5) * CONFIG.tank.hipSpacing, -20);
   const foot = body.walk?.legs[(side > 0 ? 4 : 0) + index]?.foot
     ?? point(body.x + side * [142, 154, 154, 142][index], body.y + [-90, -34, 34, 90][index], CONFIG.gridZ);
+  const horizontal = Math.hypot(foot.x - hip.x, foot.y - hip.y);
+  const upperRadius = Math.sqrt(Math.max(0, CONFIG.tank.upperLeg ** 2 - (body.z - hip.z) ** 2));
+  const lowerRadius = Math.sqrt(Math.max(0, CONFIG.tank.lowerLeg ** 2 - (body.z - foot.z) ** 2));
+  if (horizontal > Math.abs(upperRadius - lowerRadius) && horizontal < upperRadius + lowerRadius) {
+    const dx = (foot.x - hip.x) / horizontal, dy = (foot.y - hip.y) / horizontal;
+    const along = (upperRadius ** 2 - lowerRadius ** 2 + horizontal ** 2) / (2 * horizontal);
+    const bend = Math.sqrt(Math.max(0, upperRadius ** 2 - along ** 2));
+    const direction = (-dy * side + dx * (index - 1.5) * 0.3) >= 0 ? 1 : -1;
+    const knee = point(hip.x + dx * along - dy * bend * direction,
+      hip.y + dy * along + dx * bend * direction, body.z);
+    return { hip, knee, foot };
+  }
   const dx = foot.x - hip.x, dy = foot.y - hip.y, dz = foot.z - hip.z;
   const distance = Math.hypot(dx, dy, dz);
   const ux = dx / distance, uy = dy / distance, uz = dz / distance;
@@ -1777,6 +2006,8 @@ function drawTank(body) {
   ctx.lineWidth = 1.6;
   for (const side of [-1, 1]) {
     for (let i = 0; i < 4; i++) {
+      const id = (side > 0 ? 4 : 0) + i;
+      if (body.legHP[id] <= 0) continue;
       const { hip, knee, foot } = tankLegPose(body, side, i);
       const joints = [hip, knee, foot];
       for (let segment = 0; segment < 2; segment++) {
@@ -1785,13 +2016,11 @@ function drawTank(body) {
         const start = rail(a), end = rail(b);
         closed([start[0], end[0], end[1], start[1]]);
       }
-      const joint = [
-        worldAt(knee.x - 4, knee.y, knee.z), worldAt(knee.x, knee.y - 4, knee.z),
-        worldAt(knee.x + 4, knee.y, knee.z), worldAt(knee.x, knee.y + 4, knee.z)
-      ];
-      closed(joint);
-      const cap = worldAt(knee.x, knee.y, knee.z + 4);
-      for (const vertex of joint) strokeWire(vertex, cap);
+      ctx.lineWidth = body.legFlash[id] > 0 ? 3.2 : 1.6;
+      const hw = CONFIG.tank.jointHalfWidth, hd = CONFIG.tank.jointHalfDepth;
+      closed([worldAt(knee.x - hw, knee.y - hd, knee.z), worldAt(knee.x + hw, knee.y - hd, knee.z),
+        worldAt(knee.x + hw, knee.y + hd, knee.z), worldAt(knee.x - hw, knee.y + hd, knee.z)]);
+      ctx.lineWidth = 1.6;
       closed([worldAt(foot.x - 7, foot.y - 6, foot.z), worldAt(foot.x + 7, foot.y - 6, foot.z),
         worldAt(foot.x + 7, foot.y + 9, foot.z), worldAt(foot.x - 7, foot.y + 9, foot.z)]);
     }
