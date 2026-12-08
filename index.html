@@ -144,6 +144,7 @@ const CONFIG = {
   tank: {
     health: 50, turretRadius: 34, turretBottom: -12, turretTop: 20, laserInterval: 0.75,
     upperLeg: 100, lowerLeg: 110, stepPeriod: 1.05, stanceFraction: 0.62, stepLift: 48,
+    bodyDepthScale: 0.65, hipSpacing: 16,
     walkSway: 64, walkSurge: 18, bodyBob: 8, bodyRoll: 0.12, bodyPitch: 0.08
   },
   groundEnemy: {
@@ -1672,7 +1673,7 @@ function tankHullPoint(body, x, y, z) {
 }
 
 function tankFootRest(body, side, index) {
-  return tankHullPoint(body, side * [142, 154, 154, 142][index], [-102, -38, 38, 102][index], CONFIG.gridZ);
+  return tankHullPoint(body, side * [142, 154, 154, 142][index], [-90, -34, 34, 90][index], CONFIG.gridZ);
 }
 
 function updateTankWalk(body, dt, previousX, previousY) {
@@ -1737,9 +1738,9 @@ function updateTankWalk(body, dt, previousX, previousY) {
 }
 
 function tankLegPose(body, side, index) {
-  const hip = tankHullPoint(body, side * 36, (-63 + index * 42) * 0.7, -20);
+  const hip = tankHullPoint(body, side * 36, (index - 1.5) * CONFIG.tank.hipSpacing, -20);
   const foot = body.walk?.legs[(side > 0 ? 4 : 0) + index]?.foot
-    ?? point(body.x + side * [142, 154, 154, 142][index], body.y + [-102, -38, 38, 102][index], CONFIG.gridZ);
+    ?? point(body.x + side * [142, 154, 154, 142][index], body.y + [-90, -34, 34, 90][index], CONFIG.gridZ);
   const dx = foot.x - hip.x, dy = foot.y - hip.y, dz = foot.z - hip.z;
   const distance = Math.hypot(dx, dy, dz);
   const ux = dx / distance, uy = dy / distance, uz = dz / distance;
@@ -1796,8 +1797,8 @@ function drawTank(body) {
     }
   }
   const top = [[-38,-68], [38,-68], [48,-35], [45,55], [25,78], [-25,78], [-45,55], [-48,-35]];
-  const topPoints = top.map(([x,y])=>at(x,y,-15));
-  const bottomPoints = top.map(([x,y])=>at(x*0.88,y*0.91,-34));
+  const topPoints = top.map(([x,y])=>at(x,y*CONFIG.tank.bodyDepthScale,-15));
+  const bottomPoints = top.map(([x,y])=>at(x*0.88,y*0.91*CONFIG.tank.bodyDepthScale,-34));
   closed(topPoints);closed(bottomPoints);
   for(let i=0;i<top.length;i++)strokeWire(topPoints[i],bottomPoints[i]);
 
