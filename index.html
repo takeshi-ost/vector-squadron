@@ -139,7 +139,7 @@ const CONFIG = {
   diveInterval: 2.7,
   minDiveInterval: 0.95,
   patrolShotInterval: 1.55,
-  patrolTrainGap: 28,
+  patrolTrainGap: 36,
   scatterShotInterval: 0.85,
   diveDuration: 1.82,
   returnDuration: 0.9,
@@ -816,6 +816,15 @@ function advanceEnemyRoute(enemy, dt, duration, sample) {
   return { progress: age / duration, position };
 }
 
+function patrolEntryClear(enemy) {
+  const distance = patrol.groups[enemy.side].distance;
+  return enemies.every(other => {
+    if (other === enemy || other.side !== enemy.side || other.health <= 0 || other.state !== 'patrolling') return true;
+    const phase = ((distance-other.patrolLag)%patrol.length+patrol.length)%patrol.length;
+    return Math.min(phase,patrol.length-phase) >= CONFIG.patrolTrainGap;
+  });
+}
+
 function moveEnemy(enemy, dt) {
   enemy.relocated = false;
   enemy.hit = Math.max(0, enemy.hit - dt);
@@ -823,7 +832,7 @@ function moveEnemy(enemy, dt) {
   if (enemy.state === 'waiting') {
     const group = wave === 'patrol' ? patrol.groups[enemy.side] : null;
     const room = !group || !group.hasSpawned || group.distance-group.lastSpawnDistance >= CONFIG.patrolTrainGap;
-    if (stageTime >= enemy.delay && room) startEntry(enemy,dt);
+    if (stageTime >= enemy.delay && room && (!group || patrolEntryClear(enemy))) startEntry(enemy,dt);
     return;
   }
   if (enemy.state === 'formation') {
