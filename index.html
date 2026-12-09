@@ -179,10 +179,15 @@ const CONFIG = {
   clearDuration: 1.5
 };
 
+const PATROL_FAST_PERIOD = 6.6;
+const PATROL_SLOW_PERIOD = 9.4;
 const PATROL_SPEEDS = [
-  { period: 4.8, variation: 0 },
-  { period: 9.4, variation: 0 },
-  { period: 6.6, variation: 0.67 }
+  { id: 'fast', period: PATROL_FAST_PERIOD, variation: 0 },
+  { id: 'slow', period: PATROL_SLOW_PERIOD, variation: 0 },
+  // Average the travel speeds, rather than their inverse (lap times).
+  // Gentle easing stays inside the same slow-to-fast speed range.
+  { id: 'normal', period: 2 / (1 / PATROL_FAST_PERIOD + 1 / PATROL_SLOW_PERIOD),
+    variation: (PATROL_SLOW_PERIOD - PATROL_FAST_PERIOD) / (PATROL_SLOW_PERIOD + PATROL_FAST_PERIOD) }
 ];
 
 const FORMATION_LAYOUTS = [
