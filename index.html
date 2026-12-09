@@ -139,6 +139,7 @@ const CONFIG = {
   diveInterval: 2.7,
   minDiveInterval: 0.95,
   patrolShotInterval: 1.55,
+  patrolTrainGap: 28,
   scatterShotInterval: 0.85,
   diveDuration: 1.82,
   returnDuration: 0.9,
@@ -186,6 +187,16 @@ const FORMATION_LAYOUTS = [
   column => [0, column ** 2 * 12],                   // Arc
   (_, row) => [row % 2 ? 14 : -14, 0],              // Staggered rows
   column => [Math.sign(column) * 21, Math.abs(column) * 13] // Split wings
+];
+
+// Dedicated entry curves for grid, chevron, arc, staggered rows and split wings.
+// Each pair of cubic curves shares the middle knot and its tangent.
+const FORMATION_ENTRY_ROUTES = [
+  [[285,70],[180,65],[-50,245],[70,340],[190,435],[150,40]],
+  [[285,310],[170,340],[-110,120],[-40,200],[30,280],[170,60]],
+  [[285,200],[245,400],[-140,430],[-90,260],[-40,90],[120,25]],
+  [[285,95],[70,100],[210,270],[10,320],[-190,370],[160,80]],
+  [[285,420],[190,440],[40,370],[40,260],[40,150],[190,60]]
 ];
 
 const PATROL_TRAINS = ['single', 'simultaneous', 'alternating'];
@@ -415,6 +426,7 @@ function beginStage(retry = false) {
     }
   }
   if (wave === 'patrol') arrangePatrolTrains();
+  else if (wave === 'formation') for (const enemy of enemies) setPosition(enemy, formationEntryPath(enemy)[0]);
   showMode('playing');
   updateHud();
 }
@@ -597,36 +609,41 @@ function slot(enemy) {
     flightAltitude(enemy.role.altitude + wingRise + formationLift));
 }
 
+function formationEntryPath(enemy) {
+  const index = Math.max(0, FORMATION_LAYOUTS.indexOf(formationLayout));
+  const heights = [-35,65,80,20,-40,60];
+  return FORMATION_ENTRY_ROUTES[index].map(([x,y],i) => point(W/2+x*enemy.side,
+    y+enemy.row*12-(enemy.parent?26:0), flightAltitude(heights[i]+enemy.role.altitude*0.35)));
+}
+
 function startEntry(enemy, dt) {
-  const mirror = x => W / 2 + x * enemy.side;
-  const p = (x, y, z) => point(mirror(x), y + enemy.row * 12, flightAltitude(z + enemy.role.altitude * 0.35));
-  // Consecutive Béziers share a knot and a tangent for continuous flight.
-  const layouts = [
-    [p(263, 60, -58), p(120, 60, -80), p(-54, 375, 95), p(98, 402, 54), p(250, 429, 13), p(230, 61, -64)],
-    [p(253, 63, 72), p(103, 48, 104), p(-201, 112, -60), p(-140, 304, -35), p(-79, 496, -10), p(173, 332, 98)],
-    [p(141, -38, -25), p(155, 133, 105), p(32, 159, 108), p(-84, 279, 22), p(-200, 399, -64), p(104, 470, -75)]
-  ];
-  const cycle = Math.floor((stage - 1) / WAVE_ORDER.length);
-  enemy.path = layouts[(stage - 1 + cycle) % layouts.length];
-  if (wave === 'scatter') {
-    enemy.arrival = point(random(35, W - 35), random(135, 410), flightAltitude(random(-55, 55)));
-    const knot = point(random(65, W - 65), random(185, 365), flightAltitude(random(-50, 50)));
-    const tangentX = -enemy.side * random(15, 55);
-    const tangentY = random(-45, 55);
-    enemy.path = [
-      p(258, random(35, 210), -35), p(170, random(55, 430), 65),
-      point(knot.x - tangentX, knot.y - tangentY, knot.z), knot,
-      point(knot.x + tangentX, knot.y + tangentY, knot.z),
-      point(random(38, W - 38), random(180, 460), flightAltitude(random(-62, 62)))
-    ];
-  }
   enemy.age = 0;
+  if (wave === 'patrol') {
+    const group = patrol.groups[enemy.side];
+    enemy.patrolLag = group.distance;
+    enemy.state = 'patrolling';
+    group.hasSpawned = true;
+    group.lastSpawnDistance = group.distance;
+    const p = patrolPosition(enemy);
+    // Birth is already on the invisible portion of this same patrol route.
+    enemy.angle = Math.atan2(-p.dx,p.dy);
+    return;
+  }
+  if (wave === 'formation') enemy.path = formationEntryPath(enemy);
+  else {
+    const p = (x,y,z) => point(W/2+x*enemy.side,y+enemy.row*12,flightAltitude(z+enemy.role.altitude*0.35));
+    enemy.arrival = point(random(35,W-35),random(135,410),flightAltitude(random(-55,55)));
+    const knot = point(random(65,W-65),random(185,365),flightAltitude(random(-50,50)));
+    const tangentX = -enemy.side*random(15,55), tangentY = random(-45,55);
+    enemy.path = [p(258,random(35,210),-35),p(170,random(55,430),65),
+      point(knot.x-tangentX,knot.y-tangentY,knot.z),knot,
+      point(knot.x+tangentX,knot.y+tangentY,knot.z),
+      point(random(38,W-38),random(180,460),flightAltitude(random(-62,62)))];
+  }
   enemy.state = 'entering';
-  enemy.entryTarget = wave === 'patrol' ? { ...patrolPosition(enemy) } : null;
-  enemy.entryPatrolDistance = wave === 'patrol' ? patrol.groups[enemy.side].distance : 0;
-  placeFlyingEnemy(enemy, enemy.path[0], dt);
+  placeFlyingEnemy(enemy,enemy.path[0],dt);
   enemy.entryApproach = !enemy.routeReached;
-  enemy.angle = Math.atan2(enemy.path[0].x - enemy.path[1].x, enemy.path[1].y - enemy.path[0].y);
+  enemy.angle = Math.atan2(enemy.path[0].x-enemy.path[1].x,enemy.path[1].y-enemy.path[0].y);
 }
 
 // Smooth closed routes use Catmull-Rom; linear routes retain sharp, straight segments.
@@ -634,7 +651,10 @@ function buildPatrol(options = {}) {
   const route = options.route ?? PATROL_ROUTES[Math.floor(Math.random() * PATROL_ROUTES.length)];
   const train = options.train ?? PATROL_TRAINS[Math.floor(Math.random() * PATROL_TRAINS.length)];
   const leadSide = options.leadSide ?? (Math.random() < 0.5 ? -1 : 1);
-  const knots = route.knots.map(([x, y]) => point(x, y));
+  let knots = route.knots.map(([x,y]) => point(x,y));
+  const outside = knots.findIndex((p,i) => p.x >= W/2+30 && knots[(i+1)%knots.length].x < W/2+30);
+  if (outside >= 0) knots = knots.slice(outside).concat(knots.slice(0,outside));
+  else knots.unshift(point(W/2+70,knots[0].y));
   const speed = options.speed ?? PATROL_SPEEDS[Math.floor(Math.random() * PATROL_SPEEDS.length)];
   const at = index => knots[(index + knots.length) % knots.length];
   const segments = knots.map((a, i) => {
@@ -658,7 +678,7 @@ function buildPatrol(options = {}) {
 function arrangePatrolTrains() {
   for (const enemy of enemies) enemy.side = patrol.train === 'single' ? patrol.leadSide
     : enemy.column < CONFIG.columns / 2 ? -1 : 1;
-  patrol.groups = { '-1': { distance: 0, cycles: 0 }, '1': { distance: 0, cycles: 0 } };
+  patrol.groups = { '-1': { distance: 0, cycles: 0, hasSpawned: false }, '1': { distance: 0, cycles: 0, hasSpawned: false } };
   patrol.lastStep = -1;
   patrol.alternateStarted = patrol.train !== 'alternating';
   for (const side of [-1,1]) {
@@ -670,9 +690,9 @@ function arrangePatrolTrains() {
     group.forEach((enemy, rank) => {
       enemy.groupStart = start;
       enemy.entryRank = rank;
-      enemy.trailPhase = rank / (group.length + 6) * 0.65;
       enemy.delay = start + rank * CONFIG.entrySpacing;
-      enemy.x = side < 0 ? -34 : W + 34;
+      enemy.patrolLag = 0;
+      setPosition(enemy,patrolPosition(enemy));
     });
   }
 }
@@ -682,8 +702,10 @@ function advancePatrol(dt) {
   patrol.lastStep = stageTime;
   for (const side of [-1,1]) {
     const group = patrol.groups[side];
-    const head = enemies.filter(e => e.side === side && e.health > 0).sort((a,b)=>a.entryRank-b.entryRank)[0];
-    if (!head || head.state !== 'patrolling') continue;
+    if (!enemies.some(e => e.side === side && e.health > 0 && e.state === 'patrolling')) {
+      group.hasSpawned = false;
+      continue;
+    }
     const multiplier = 1 - patrol.speed.variation * Math.cos(group.cycles * TAU);
     const speed = Math.min(ENEMY_FAST_SPEED, patrol.length * difficulty() / patrol.speed.period * multiplier);
     group.distance += speed * dt;
@@ -702,7 +724,7 @@ function advancePatrol(dt) {
 function patrolPosition(enemy) {
   const { segments, distances, length, stepsPerSegment } = patrol;
   const travel = ((patrol.groups?.[enemy.side]?.distance ?? 0) - (enemy.patrolLag ?? 0)) / length;
-  const phase = travel - (enemy.trailPhase ?? 0) + (patrol.train === 'simultaneous' && enemy.side === 1 ? 0.5 : 0);
+  const phase = travel;
   const distance = (phase - Math.floor(phase)) * length;
   let lo = 0;
   let hi = distances.length - 1;
@@ -799,7 +821,9 @@ function moveEnemy(enemy, dt) {
   enemy.hit = Math.max(0, enemy.hit - dt);
   if (wave === 'patrol') advancePatrol(dt);
   if (enemy.state === 'waiting') {
-    if (stageTime >= enemy.delay) startEntry(enemy, dt);
+    const group = wave === 'patrol' ? patrol.groups[enemy.side] : null;
+    const room = !group || !group.hasSpawned || group.distance-group.lastSpawnDistance >= CONFIG.patrolTrainGap;
+    if (stageTime >= enemy.delay && room) startEntry(enemy,dt);
     return;
   }
   if (enemy.state === 'formation') {
@@ -820,7 +844,7 @@ function moveEnemy(enemy, dt) {
   if (state === 'entering') {
     duration = CONFIG.entryDuration;
     const [a,b,c,d,e,f] = enemy.path;
-    const target = wave === 'patrol' ? enemy.entryTarget : wave === 'scatter' ? enemy.arrival : slot(enemy);
+    const target = wave === 'scatter' ? enemy.arrival : slot(enemy);
     sample = t => t < 0.5 ? cubic(a,b,c,d,t*2) : cubic(d,e,f,target,t*2-1);
   } else if (state === 'scattering') {
     duration = enemy.runDuration;
@@ -838,10 +862,6 @@ function moveEnemy(enemy, dt) {
   let facing = 0;
   if (state === 'entering' && wave === 'formation') facing = clamp((progress-0.82)/0.18,0,1);
   else if (state === 'returning') facing = clamp((progress-0.84)/0.16,0,1);
-  if (state === 'entering' && wave === 'patrol' && progress > 0.8) {
-    const target = patrolPosition(enemy), blend = (progress-0.8)*5;
-    position.dx = mix(position.dx,target.dx,blend);position.dy = mix(position.dy,target.dy,blend);
-  }
   follow(enemy,position,dt,facing);
   if (state === 'diving' && progress >= enemy.shotTimes[enemy.nextShot]) {
     enemyFire(enemy);enemy.nextShot++;
@@ -856,11 +876,7 @@ function moveEnemy(enemy, dt) {
     enemy.angle = 0;enemy.pitch = 0;enemy.age = 0;enemy.state = 'returning';
     return;
   }
-  if (state === 'entering' && wave === 'patrol') {
-    enemy.patrolLag = patrol.groups[enemy.side].distance - enemy.entryPatrolDistance;
-    enemy.state = 'patrolling';
-  }
-  else if (state === 'entering' && wave === 'scatter') startScatterRun(enemy,position);
+  if (state === 'entering' && wave === 'scatter') startScatterRun(enemy,position);
   else { enemy.state = 'formation';enemy.angle = 0;enemy.pitch = 0; }
 }
 
