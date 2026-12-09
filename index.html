@@ -139,12 +139,6 @@ const CONFIG = {
   diveInterval: 2.7,
   minDiveInterval: 0.95,
   patrolShotInterval: 1.55,
-  formationTravelPeriod: 18,
-  formationTravel: { centreY: 265, orbitX: 150, orbitY: 135, eightX: 155, eightY: 120 },
-  flock: { maxSpeed: 225, acceleration: 260, response: 4, returnStrength: 1.1,
-    alignment: 0.16, neighbourRadius: 85, separationRadius: 34, separationStrength: 95,
-    wanderSpeed: 17, wanderResponse: 1.8, paceVariation: 0.13,
-    parentTurnRadius: 85, parentTurnRate: 0.95, parentCruiseSpeed: 60, parentLookahead: 0.3 },
   scatterShotInterval: 0.85,
   diveDuration: 1.82,
   returnDuration: 0.9,
@@ -207,7 +201,6 @@ const PATROL_ROUTES = [
   { id: 'wave', kind: 'smooth', knots: [[110,70],[185,140],[35,230],[185,320],[35,410],[110,480],[280,500],[280,-65],[110,-65]] },
   { id: 'ascending-steps', kind: 'linear', knots: [[280,490],[30,490],[30,390],[190,390],[190,290],[30,290],[30,190],[190,190],[190,90],[30,90],[30,-65],[280,-65]] }
 ];
-const FORMATION_MOTIONS = ['stationary', 'bird-v', 'bird-delta', 'fish'];
 
 const WAVE_ORDER = ['formation', 'patrol', 'scatter', 'boss'];
 
@@ -270,8 +263,6 @@ let attackTimer = 0;
 let wave = 'formation';
 let patrol = null;
 let formationLayout = FORMATION_LAYOUTS[0];
-let formationMotion = { type: 'stationary', route: 'eight' };
-let flockFrame = { time: -1, source: null, members: [] };
 let parentFormation = false;
 let formationDepthRows = CONFIG.depthRows;
 let rotors = [];
@@ -391,15 +382,13 @@ function beginStage(retry = false) {
     patrol = wave === 'patrol' ? buildPatrol() : null;
     if (wave === 'formation') {
       formationLayout = FORMATION_LAYOUTS[Math.floor(Math.random() * FORMATION_LAYOUTS.length)];
-      formationMotion = buildFormationMotion();
       parentFormation = Math.random() < CONFIG.parentFormation.chance;
     } else parentFormation = false;
   }
   attackTimer = wave === 'formation' ? diveInterval() : 0;
   shots = [];
   enemyShots = [];
-  const movingFormation = wave === 'formation' && formationMotion.type !== 'stationary';
-  formationDepthRows = CONFIG.depthRows * (parentFormation ? 2 : 1) / (movingFormation ? 2 : 1);
+  formationDepthRows = CONFIG.depthRows * (parentFormation ? 2 : 1);
   enemies = boss || wave === 'rotor' ? [] : Array.from({ length: formationDepthRows }, (_, row) =>
     Array.from({ length: CONFIG.columns }, (_, column) => {
       const side = column < CONFIG.columns / 2 ? -1 : 1;
@@ -561,12 +550,8 @@ function cubic(a, b, c, d, t) {
 function follow(enemy, p, dt, facing = 0) {
   const previousX = enemy.x;
   const previousY = enemy.y;
-  const previousZ = enemy.z;
   const previousOffset = enemy.detourX ?? 0;
   placeFlyingEnemy(enemy, p, dt);
-  enemy.flightVX = (enemy.x - previousX) / dt;
-  enemy.flightVY = (enemy.y - previousY) / dt;
-  enemy.flightVZ = (enemy.z - previousZ) / dt;
   const detouring = Math.abs(enemy.detourX - previousOffset) > 0.1;
   const targetAngle = detouring
     ? Math.atan2(previousX - enemy.x, enemy.y - previousY)
@@ -575,9 +560,7 @@ function follow(enemy, p, dt, facing = 0) {
   const target = targetAngle + toFront * facing;
   const delta = Math.atan2(Math.sin(target - enemy.angle), Math.cos(target - enemy.angle));
   const turn = 1 - Math.exp(-26 * dt);
-  const parentFlock = enemy.parent && wave === 'formation' && formationMotion.type !== 'stationary';
-  enemy.angle += parentFlock ? clamp(delta * turn, -CONFIG.flock.parentTurnRate * difficulty() * dt,
-    CONFIG.flock.parentTurnRate * difficulty() * dt) : delta * turn;
+  enemy.angle += delta * turn;
   const pathPitch = clamp(Math.atan2(p.dz, Math.hypot(p.dx, p.dy)), -0.7, 0.7);
   enemy.pitch = mix(enemy.pitch, pathPitch * (1 - facing), turn);
 }
@@ -597,52 +580,7 @@ function flightAltitude(z) {
   return CONFIG.altitudeScale === 0 ? 0 : z * CONFIG.altitudeScale;
 }
 
-function buildFormationMotion(type = FORMATION_MOTIONS[Math.floor(Math.random() * FORMATION_MOTIONS.length)],
-  route = Math.random() < 0.5 ? 'eight' : 'orbit') {
-  return { type, route };
-}
-
-function travellingFormationPoint(enemy, time) {
-  const t = time * difficulty() * TAU / CONFIG.formationTravelPeriod;
-  const orbit = formationMotion.route === 'orbit';
-  const travel = CONFIG.formationTravel;
-  const centre = orbit
-    ? point(W / 2 + Math.cos(t) * travel.orbitX, travel.centreY + Math.sin(t) * travel.orbitY)
-    : point(W / 2 + Math.sin(t) * travel.eightX, travel.centreY + Math.sin(t * 2) * travel.eightY);
-  const dx = orbit ? -Math.sin(t) * travel.orbitX : Math.cos(t) * travel.eightX;
-  const dy = orbit ? Math.cos(t) * travel.orbitY : Math.cos(t * 2) * travel.eightY * 2;
-  const yaw = Math.atan2(dx, -dy);
-  const count = formationDepthRows * CONFIG.columns * CONFIG.altitudeLayers.length;
-  const rank = (enemy.row * CONFIG.columns + enemy.column) * CONFIG.altitudeLayers.length + enemy.layer;
-  let across, forward;
-  if (enemy.parent) {
-    across = enemy.side * 25;
-    forward = formationMotion.type === 'fish' ? -90 : -116;
-  } else if (formationMotion.type === 'bird-v') {
-    const seat = rank % 12, arm = Math.floor(seat / 2);
-    across = (seat % 2 ? 1 : -1) * (18 + arm * 24);
-    forward = arm * 22 + Math.floor(rank / 12) * 30 - 80;
-  } else if (formationMotion.type === 'bird-delta') {
-    const row = Math.floor((Math.sqrt(8 * rank + 1) - 1) / 2);
-    const column = rank - row * (row + 1) / 2;
-    across = (column - row / 2) * 28;
-    forward = row * 26 - 90;
-  } else {
-    const angle = rank * Math.PI * (3 - Math.sqrt(5));
-    const radius = Math.sqrt((rank + 0.5) / count);
-    across = Math.cos(angle) * radius * 112;
-    forward = Math.sin(angle) * radius * 70;
-  }
-  return point(centre.x + across * Math.cos(yaw) - forward * Math.sin(yaw),
-    centre.y + across * Math.sin(yaw) + forward * Math.cos(yaw), flightAltitude(enemy.role.altitude));
-}
-
 function slot(enemy) {
-  if (formationMotion.type !== 'stationary') {
-    const p = travellingFormationPoint(enemy, stageTime);
-    const next = travellingFormationPoint(enemy, stageTime + 0.001);
-    return { ...p, dx: (next.x - p.x) / 0.001, dy: (next.y - p.y) / 0.001, dz: 0 };
-  }
   const sway = Math.sin(stageTime * CONFIG.swayRate) * CONFIG.sway;
   if (enemy.parent) return point(W / 2 + enemy.side * 58 + sway, 78, 0);
   const columnOffset = enemy.column - (CONFIG.columns - 1) / 2;
@@ -658,113 +596,6 @@ function slot(enemy) {
   const formationLift = Math.sin(stageTime * CONFIG.swayRate * 0.75) * 5;
   return point(x + layerOffset, CONFIG.formationY + enemy.row * CONFIG.slotGapY / (parentFormation ? 2 : 1) + dy,
     flightAltitude(enemy.role.altitude + wingRise + formationLift));
-}
-
-function flockRandom(flight) {
-  flight.seed = (Math.imul(flight.seed, 1664525) + 1013904223) >>> 0;
-  return flight.seed / 4294967296;
-}
-
-function makeFlockFlight(enemy, goal) {
-  const f = { seed: ((enemy.row + 1) * 73856093 ^ (enemy.column + 1) * 19349663
-    ^ (enemy.layer + 1) * 83492791 ^ (enemy.parent ? 15485863 : 0) ^ (enemy.side > 0 ? 32452843 : 0)) >>> 0 };
-  f.speedLimit = CONFIG.flock.maxSpeed * mix(0.78, 1.22, flockRandom(f));
-  f.acceleration = CONFIG.flock.acceleration * mix(0.8, 1.25, flockRandom(f));
-  f.returnStrength = CONFIG.flock.returnStrength * mix(0.8, 1.2, flockRandom(f));
-  f.pace = mix(0.88, 1.06, flockRandom(f));
-  f.pacePhase = flockRandom(f) * TAU;
-  f.paceRate = mix(0.65, 1.3, flockRandom(f));
-  f.wanderAngle = flockRandom(f) * TAU;
-  f.wanderTimer = 0;
-  f.wanderX = f.wanderY = 0;
-  f.vx = enemy.flightVX ?? goal.dx;
-  f.vy = enemy.flightVY ?? goal.dy;
-  f.vz = enemy.flightVZ ?? 0;
-  const speed = Math.hypot(f.vx,f.vy,f.vz), limit = f.speedLimit * difficulty();
-  if (speed > limit) { f.vx *= limit/speed; f.vy *= limit/speed; f.vz *= limit/speed; }
-  if (enemy.parent && Math.hypot(f.vx,f.vy) < CONFIG.flock.parentCruiseSpeed * difficulty()) {
-    const angle = Math.hypot(f.vx,f.vy) > 0.001 ? Math.atan2(f.vy,f.vx) : enemy.angle + Math.PI/2;
-    const cruise = Math.min(CONFIG.flock.parentCruiseSpeed * difficulty(), Math.sqrt(Math.max(0,limit*limit-f.vz*f.vz)));
-    f.vx = Math.cos(angle) * cruise;
-    f.vy = Math.sin(angle) * cruise;
-  }
-  return f;
-}
-
-function moveFlockEnemy(enemy, dt) {
-  const rules = CONFIG.flock, level = difficulty();
-  let goal = slot(enemy);
-  if (enemy.parent) {
-    const time = stageTime + rules.parentLookahead / level;
-    const ahead = travellingFormationPoint(enemy, time), next = travellingFormationPoint(enemy, time + 0.001);
-    goal = { ...ahead, dx: (next.x-ahead.x)/0.001, dy: (next.y-ahead.y)/0.001, dz: 0 };
-  }
-  if (!enemy.flock) enemy.flock = makeFlockFlight(enemy, goal);
-  const f = enemy.flock;
-  // All members steer from the same frame snapshot, avoiding update-order bias.
-  if (flockFrame.time !== stageTime || flockFrame.source !== enemies) {
-    flockFrame = { time: stageTime, source: enemies, members: enemies
-      .filter(other => other.health > 0 && other.state === 'formation')
-      .map(other => ({ enemy: other, x: other.x, y: other.y, z: other.z, scale: other.scale ?? 1,
-        vx: other.flock?.vx ?? other.flightVX ?? 0, vy: other.flock?.vy ?? other.flightVY ?? 0,
-        vz: other.flock?.vz ?? other.flightVZ ?? 0 })) };
-  }
-  f.wanderTimer -= dt * level;
-  if (f.wanderTimer <= 0) {
-    f.wanderAngle += mix(-1.35,1.35,flockRandom(f));
-    f.wanderTimer = mix(0.8,1.8,flockRandom(f));
-  }
-  const noiseResponse = 1 - Math.exp(-rules.wanderResponse * dt * level);
-  f.wanderX = mix(f.wanderX, Math.cos(f.wanderAngle) * rules.wanderSpeed, noiseResponse);
-  f.wanderY = mix(f.wanderY, Math.sin(f.wanderAngle) * rules.wanderSpeed, noiseResponse);
-  const pace = f.pace + Math.sin(stageTime * level * f.paceRate + f.pacePhase) * rules.paceVariation * (enemy.parent ? 0.35 : 1);
-  const error = Math.hypot(goal.x-enemy.x,goal.y-enemy.y,goal.z-enemy.z);
-  // Stragglers gradually prioritise regrouping without exceeding their own speed limit.
-  const regroup = clamp((error-90)/150,0,1);
-  const attraction = f.returnStrength * level * mix(1,1.55,regroup);
-  const wander = enemy.parent ? 0.2 : 1;
-  let vx = goal.dx * pace + (goal.x-enemy.x) * attraction + f.wanderX * level * (1-regroup*0.7) * wander;
-  let vy = goal.dy * pace + (goal.y-enemy.y) * attraction + f.wanderY * level * (1-regroup*0.7) * wander;
-  let vz = (goal.z-enemy.z) * attraction;
-  let alignX=0,alignY=0,alignZ=0,neighbours=0,separateX=0,separateY=0,separateZ=0;
-  for (const other of flockFrame.members) {
-    if (other.enemy === enemy) continue;
-    const dx=enemy.x-other.x,dy=enemy.y-other.y,dz=enemy.z-other.z,distance=Math.hypot(dx,dy,dz);
-    if (distance > rules.neighbourRadius) continue;
-    alignX+=other.vx;alignY+=other.vy;alignZ+=other.vz;neighbours++;
-    const radius=(formationMotion.type==='fish'?25:rules.separationRadius)*((enemy.scale??1)+other.scale)/2;
-    if (distance < radius && distance > 0.001) {
-      const force=(1-distance/radius)*rules.separationStrength*level/distance*(enemy.parent?0.35:1);
-      separateX+=dx*force;separateY+=dy*force;separateZ+=dz*force;
-    }
-  }
-  if (neighbours) {
-    vx=mix(vx,alignX/neighbours,rules.alignment);
-    vy=mix(vy,alignY/neighbours,rules.alignment);
-    vz=mix(vz,alignZ/neighbours,rules.alignment);
-  }
-  vx+=separateX;vy+=separateY;vz+=separateZ;
-  const limit=f.speedLimit*level,desiredSpeed=Math.hypot(vx,vy,vz);
-  if (desiredSpeed>limit) { vx*=limit/desiredSpeed;vy*=limit/desiredSpeed;vz*=limit/desiredSpeed; }
-  const previousVX=f.vx,previousVY=f.vy;
-  let ax=(vx-f.vx)*rules.response*level,ay=(vy-f.vy)*rules.response*level,az=(vz-f.vz)*rules.response*level;
-  const acceleration=Math.hypot(ax,ay,az),maximum=f.acceleration*level*level;
-  if (acceleration>maximum) { ax*=maximum/acceleration;ay*=maximum/acceleration;az*=maximum/acceleration; }
-  f.vx+=ax*dt;f.vy+=ay*dt;f.vz+=az*dt;
-  const speed=Math.hypot(f.vx,f.vy,f.vz);
-  if (speed>limit) { f.vx*=limit/speed;f.vy*=limit/speed;f.vz*=limit/speed; }
-  if (enemy.parent) {
-    const previousSpeed=Math.hypot(previousVX,previousVY);
-    const horizontalLimit=Math.sqrt(Math.max(0,limit*limit-f.vz*f.vz));
-    const nextSpeed=Math.min(horizontalLimit,Math.max(rules.parentCruiseSpeed*level,Math.hypot(f.vx,f.vy)));
-    const heading=Math.atan2(previousVY,previousVX),desired=Math.atan2(f.vy,f.vx);
-    const delta=Math.atan2(Math.sin(desired-heading),Math.cos(desired-heading));
-    const maximumTurn=Math.min(rules.parentTurnRate*level,Math.min(previousSpeed,nextSpeed)/rules.parentTurnRadius)*dt;
-    const angle=heading+clamp(delta,-maximumTurn,maximumTurn);
-    f.vx=Math.cos(angle)*nextSpeed;f.vy=Math.sin(angle)*nextSpeed;
-  }
-  follow(enemy,{ x:enemy.x+f.vx*dt,y:enemy.y+f.vy*dt,z:enemy.z+f.vz*dt,
-    dx:f.vx,dy:f.vy,dz:f.vz },dt);
 }
 
 function startEntry(enemy, dt) {
@@ -929,8 +760,7 @@ function moveEnemy(enemy, dt) {
   }
   enemy.age += dt * difficulty();
   if (enemy.state === 'formation') {
-    if (formationMotion.type === 'stationary') placeFlyingEnemy(enemy, slot(enemy), dt);
-    else moveFlockEnemy(enemy, dt);
+    placeFlyingEnemy(enemy, slot(enemy), dt);
     return;
   }
   if (enemy.state === 'patrolling') {
@@ -956,8 +786,8 @@ function moveEnemy(enemy, dt) {
     position = progress < 0.5
       ? cubic(a, b, c, d, progress * 2)
       : cubic(d, e, f, target, progress * 2 - 1);
-    if (wave === 'formation' && formationMotion.type === 'stationary') facing = clamp((progress - 0.82) / 0.18, 0, 1);
-    if ((wave === 'patrol' || (wave === 'formation' && formationMotion.type !== 'stationary')) && progress > 0.8) {
+    if (wave === 'formation') facing = clamp((progress - 0.82) / 0.18, 0, 1);
+    if (wave === 'patrol' && progress > 0.8) {
       const blend = (progress - 0.8) * 5;
       position.dx = mix(position.dx, target.dx, blend);
       position.dy = mix(position.dy, target.dy, blend);
@@ -994,7 +824,8 @@ function moveEnemy(enemy, dt) {
     else if (wave === 'scatter') startScatterRun(enemy, position);
     else {
       enemy.state = 'formation';
-      if (formationMotion.type === 'stationary') { enemy.angle = 0; enemy.pitch = 0; }
+      enemy.angle = 0;
+      enemy.pitch = 0;
     }
   }
 }
@@ -1005,12 +836,6 @@ function updateWaveAttack(dt) {
     attackTimer -= dt;
     if (attackTimer > 0) return;
     const group = enemies.filter(enemy => enemy.state === 'formation' && !enemy.parent);
-    if (formationMotion.type !== 'stationary') {
-      const visible = group.filter(enemy => enemy.x > 15 && enemy.x < W - 15 && enemy.y > 60 && enemy.y < ship.y - 55);
-      if (visible.length) enemyFire(visible[Math.floor(Math.random() * visible.length)]);
-      attackTimer = CONFIG.patrolShotInterval / Math.sqrt(difficulty());
-      return;
-    }
     const count = Math.min(group.length, Math.random() < Math.min(0.32 + stage * 0.055, 0.8) ? 2 : 1);
     for (let i = 0; i < count; i++) {
       startDive(group.splice(Math.floor(Math.random() * group.length), 1)[0]);
