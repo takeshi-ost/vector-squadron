@@ -120,7 +120,7 @@ const CONFIG = {
   shotSpeed: 950,
   maxShots: 8,
   formationBlastDuration: 0.7,
-  parentFormation: { chance: 0.5, scale: 1.5, health: 10, score: 1000 },
+  parentFormation: { chance: 0.5, scale: 1.5, health: 3, score: 1000 },
   columns: 6,
   depthRows: 2,
   altitudeLayers: [
@@ -140,6 +140,7 @@ const CONFIG = {
   minDiveInterval: 0.95,
   patrolShotInterval: 1.55,
   formationTravelPeriod: 18,
+  formationTravel: { centreY: 265, orbitX: 150, orbitY: 135, eightX: 155, eightY: 120 },
   flock: { maxSpeed: 225, acceleration: 260, response: 4, returnStrength: 1.1,
     alignment: 0.16, neighbourRadius: 85, separationRadius: 34, separationStrength: 95,
     wanderSpeed: 17, wanderResponse: 1.8, paceVariation: 0.13 },
@@ -391,7 +392,8 @@ function beginStage(retry = false) {
   attackTimer = wave === 'formation' ? diveInterval() : 0;
   shots = [];
   enemyShots = [];
-  formationDepthRows = CONFIG.depthRows * (parentFormation ? 2 : 1);
+  const movingFormation = wave === 'formation' && formationMotion.type !== 'stationary';
+  formationDepthRows = CONFIG.depthRows * (parentFormation ? 2 : 1) / (movingFormation ? 2 : 1);
   enemies = boss || wave === 'rotor' ? [] : Array.from({ length: formationDepthRows }, (_, row) =>
     Array.from({ length: CONFIG.columns }, (_, column) => {
       const side = column < CONFIG.columns / 2 ? -1 : 1;
@@ -595,11 +597,12 @@ function buildFormationMotion(type = FORMATION_MOTIONS[Math.floor(Math.random() 
 function travellingFormationPoint(enemy, time) {
   const t = time * difficulty() * TAU / CONFIG.formationTravelPeriod;
   const orbit = formationMotion.route === 'orbit';
+  const travel = CONFIG.formationTravel;
   const centre = orbit
-    ? point(W / 2 + Math.cos(t) * (W / 2 + 110), 265 + Math.sin(t) * 205)
-    : point(W / 2 + Math.sin(t) * (W / 2 + 100), 265 + Math.sin(t * 2) * 180);
-  const dx = orbit ? -Math.sin(t) * (W / 2 + 110) : Math.cos(t) * (W / 2 + 100);
-  const dy = orbit ? Math.cos(t) * 205 : Math.cos(t * 2) * 360;
+    ? point(W / 2 + Math.cos(t) * travel.orbitX, travel.centreY + Math.sin(t) * travel.orbitY)
+    : point(W / 2 + Math.sin(t) * travel.eightX, travel.centreY + Math.sin(t * 2) * travel.eightY);
+  const dx = orbit ? -Math.sin(t) * travel.orbitX : Math.cos(t) * travel.eightX;
+  const dy = orbit ? Math.cos(t) * travel.orbitY : Math.cos(t * 2) * travel.eightY * 2;
   const yaw = Math.atan2(dx, -dy);
   const count = formationDepthRows * CONFIG.columns * CONFIG.altitudeLayers.length;
   const rank = (enemy.row * CONFIG.columns + enemy.column) * CONFIG.altitudeLayers.length + enemy.layer;
