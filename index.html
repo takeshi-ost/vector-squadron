@@ -143,7 +143,8 @@ const CONFIG = {
   formationTravel: { centreY: 265, orbitX: 150, orbitY: 135, eightX: 155, eightY: 120 },
   flock: { maxSpeed: 225, acceleration: 260, response: 4, returnStrength: 1.1,
     alignment: 0.16, neighbourRadius: 85, separationRadius: 34, separationStrength: 95,
-    wanderSpeed: 17, wanderResponse: 1.8, paceVariation: 0.13 },
+    wanderSpeed: 17, wanderResponse: 1.8, paceVariation: 0.13,
+    parentTurnRadius: 85, parentTurnRate: 0.95, parentCruiseSpeed: 60, parentLookahead: 0.3 },
   scatterShotInterval: 0.85,
   diveDuration: 1.82,
   returnDuration: 0.9,
@@ -569,7 +570,9 @@ function follow(enemy, p, dt, facing = 0) {
   const target = targetAngle + toFront * facing;
   const delta = Math.atan2(Math.sin(target - enemy.angle), Math.cos(target - enemy.angle));
   const turn = 1 - Math.exp(-26 * dt);
-  enemy.angle += delta * turn;
+  const parentFlock = enemy.parent && wave === 'formation' && formationMotion.type !== 'stationary';
+  enemy.angle += parentFlock ? clamp(delta * turn, -CONFIG.flock.parentTurnRate * difficulty() * dt,
+    CONFIG.flock.parentTurnRate * difficulty() * dt) : delta * turn;
   const pathPitch = clamp(Math.atan2(p.dz, Math.hypot(p.dx, p.dy)), -0.7, 0.7);
   enemy.pitch = mix(enemy.pitch, pathPitch * (1 - facing), turn);
 }
@@ -674,11 +677,23 @@ function makeFlockFlight(enemy, goal) {
   f.vz = enemy.flightVZ ?? 0;
   const speed = Math.hypot(f.vx,f.vy,f.vz), limit = f.speedLimit * difficulty();
   if (speed > limit) { f.vx *= limit/speed; f.vy *= limit/speed; f.vz *= limit/speed; }
+  if (enemy.parent && Math.hypot(f.vx,f.vy) < CONFIG.flock.parentCruiseSpeed * difficulty()) {
+    const angle = Math.hypot(f.vx,f.vy) > 0.001 ? Math.atan2(f.vy,f.vx) : enemy.angle + Math.PI/2;
+    const cruise = Math.min(CONFIG.flock.parentCruiseSpeed * difficulty(), Math.sqrt(Math.max(0,limit*limit-f.vz*f.vz)));
+    f.vx = Math.cos(angle) * cruise;
+    f.vy = Math.sin(angle) * cruise;
+  }
   return f;
 }
 
 function moveFlockEnemy(enemy, dt) {
-  const rules = CONFIG.flock, level = difficulty(), goal = slot(enemy);
+  const rules = CONFIG.flock, level = difficulty();
+  let goal = slot(enemy);
+  if (enemy.parent) {
+    const time = stageTime + rules.parentLookahead / level;
+    const ahead = travellingFormationPoint(enemy, time), next = travellingFormationPoint(enemy, time + 0.001);
+    goal = { ...ahead, dx: (next.x-ahead.x)/0.001, dy: (next.y-ahead.y)/0.001, dz: 0 };
+  }
   if (!enemy.flock) enemy.flock = makeFlockFlight(enemy, goal);
   const f = enemy.flock;
   // All members steer from the same frame snapshot, avoiding update-order bias.
@@ -697,13 +712,14 @@ function moveFlockEnemy(enemy, dt) {
   const noiseResponse = 1 - Math.exp(-rules.wanderResponse * dt * level);
   f.wanderX = mix(f.wanderX, Math.cos(f.wanderAngle) * rules.wanderSpeed, noiseResponse);
   f.wanderY = mix(f.wanderY, Math.sin(f.wanderAngle) * rules.wanderSpeed, noiseResponse);
-  const pace = f.pace + Math.sin(stageTime * level * f.paceRate + f.pacePhase) * rules.paceVariation;
+  const pace = f.pace + Math.sin(stageTime * level * f.paceRate + f.pacePhase) * rules.paceVariation * (enemy.parent ? 0.35 : 1);
   const error = Math.hypot(goal.x-enemy.x,goal.y-enemy.y,goal.z-enemy.z);
   // Stragglers gradually prioritise regrouping without exceeding their own speed limit.
   const regroup = clamp((error-90)/150,0,1);
   const attraction = f.returnStrength * level * mix(1,1.55,regroup);
-  let vx = goal.dx * pace + (goal.x-enemy.x) * attraction + f.wanderX * level * (1-regroup*0.7);
-  let vy = goal.dy * pace + (goal.y-enemy.y) * attraction + f.wanderY * level * (1-regroup*0.7);
+  const wander = enemy.parent ? 0.2 : 1;
+  let vx = goal.dx * pace + (goal.x-enemy.x) * attraction + f.wanderX * level * (1-regroup*0.7) * wander;
+  let vy = goal.dy * pace + (goal.y-enemy.y) * attraction + f.wanderY * level * (1-regroup*0.7) * wander;
   let vz = (goal.z-enemy.z) * attraction;
   let alignX=0,alignY=0,alignZ=0,neighbours=0,separateX=0,separateY=0,separateZ=0;
   for (const other of flockFrame.members) {
@@ -713,7 +729,7 @@ function moveFlockEnemy(enemy, dt) {
     alignX+=other.vx;alignY+=other.vy;alignZ+=other.vz;neighbours++;
     const radius=(formationMotion.type==='fish'?25:rules.separationRadius)*((enemy.scale??1)+other.scale)/2;
     if (distance < radius && distance > 0.001) {
-      const force=(1-distance/radius)*rules.separationStrength*level/distance;
+      const force=(1-distance/radius)*rules.separationStrength*level/distance*(enemy.parent?0.35:1);
       separateX+=dx*force;separateY+=dy*force;separateZ+=dz*force;
     }
   }
@@ -725,12 +741,23 @@ function moveFlockEnemy(enemy, dt) {
   vx+=separateX;vy+=separateY;vz+=separateZ;
   const limit=f.speedLimit*level,desiredSpeed=Math.hypot(vx,vy,vz);
   if (desiredSpeed>limit) { vx*=limit/desiredSpeed;vy*=limit/desiredSpeed;vz*=limit/desiredSpeed; }
+  const previousVX=f.vx,previousVY=f.vy;
   let ax=(vx-f.vx)*rules.response*level,ay=(vy-f.vy)*rules.response*level,az=(vz-f.vz)*rules.response*level;
   const acceleration=Math.hypot(ax,ay,az),maximum=f.acceleration*level*level;
   if (acceleration>maximum) { ax*=maximum/acceleration;ay*=maximum/acceleration;az*=maximum/acceleration; }
   f.vx+=ax*dt;f.vy+=ay*dt;f.vz+=az*dt;
   const speed=Math.hypot(f.vx,f.vy,f.vz);
   if (speed>limit) { f.vx*=limit/speed;f.vy*=limit/speed;f.vz*=limit/speed; }
+  if (enemy.parent) {
+    const previousSpeed=Math.hypot(previousVX,previousVY);
+    const horizontalLimit=Math.sqrt(Math.max(0,limit*limit-f.vz*f.vz));
+    const nextSpeed=Math.min(horizontalLimit,Math.max(rules.parentCruiseSpeed*level,Math.hypot(f.vx,f.vy)));
+    const heading=Math.atan2(previousVY,previousVX),desired=Math.atan2(f.vy,f.vx);
+    const delta=Math.atan2(Math.sin(desired-heading),Math.cos(desired-heading));
+    const maximumTurn=Math.min(rules.parentTurnRate*level,Math.min(previousSpeed,nextSpeed)/rules.parentTurnRadius)*dt;
+    const angle=heading+clamp(delta,-maximumTurn,maximumTurn);
+    f.vx=Math.cos(angle)*nextSpeed;f.vy=Math.sin(angle)*nextSpeed;
+  }
   follow(enemy,{ x:enemy.x+f.vx*dt,y:enemy.y+f.vy*dt,z:enemy.z+f.vz*dt,
     dx:f.vx,dy:f.vy,dz:f.vz },dt);
 }
