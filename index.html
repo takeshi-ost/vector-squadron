@@ -143,6 +143,7 @@ const CONFIG = {
   diveDuration: 1.82,
   returnDuration: 0.9,
   enemyShotSpeed: 310,
+  enemyMaxSpeed: 500,
   enemyDetour: { lookahead: 0.34, clearance: 6, response: 11 },
   groundScrollSpeed: 95,
   rotor: {
@@ -242,9 +243,8 @@ const mix = (from, to, t) => from + (to - from) * t;
 const point = (x, y, z = 0) => ({ x, y, z });
 const TAU = Math.PI * 2;
 const random = (min, max) => mix(min, max, Math.random());
-// One absolute ceiling: the original fast pace on the reference patrol loop.
-const ENEMY_FAST_SPEED = buildPatrol({ route: PATROL_ROUTES[0], train: 'simultaneous',
-  leadSide: -1, speed: PATROL_SPEEDS[0] }).length / PATROL_SPEEDS[0].period;
+// Absolute ceiling shared by every normal-enemy movement, independent of stage difficulty.
+const ENEMY_FAST_SPEED = CONFIG.enemyMaxSpeed;
 
 
 const stars = Array.from({ length: 96 }, () => ({
