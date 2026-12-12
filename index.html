@@ -161,7 +161,7 @@ const CONFIG = {
     turretRadius: 34, turretBottom: -12, turretTop: 20, laserInterval: 0.75,
     missileInterval: 4.4, hatchOpenDuration: 0.4, hatchHoldDuration: 0.6, hatchCloseDuration: 0.4,
     missileFireDelay: 0.55, missilePairDelay: 0.2, missileLaunchDuration: 0.85 * 2 / 1.5, missileLaunchHeight: 220,
-    missileSpeed: 277.5, missileInitialSpeed: 120, missileInitialDescent: 48, missileTurnRate: 0.7,
+    missileSpeed: 277.5, missileInitialSpeed: 120, missileInitialDescent: 48, missileTurnRate: 0.35, missileWidthScale: 0.5, missileTrailPoints: 30,
     missileDescentMin: 42, missileDescentMax: 142.5, missileLifetime: 10,
     upperLeg: 100, lowerLeg: 110, stepPeriod: 1.05, stanceFraction: 0.62, stepLift: 48,
     damagedStepDuration: 0.5,
@@ -1187,7 +1187,7 @@ function updateTankMissile(missile,dt) {
   if (missile.trailTimer>=0.04) {
     missile.trailTimer=0;
     missile.trail.push(point(missile.x,missile.y,missile.z));
-    if (missile.trail.length>10)missile.trail.shift();
+    if (missile.trail.length>rules.missileTrailPoints)missile.trail.shift();
   }
 }
 
@@ -2304,8 +2304,8 @@ function drawTankMissile(missile) {
   const ux=missile.vx/speed,uy=missile.vy/speed,uz=missile.vz/speed;
   const horizontal=Math.hypot(missile.vx,missile.vy)||1;
   const sx=missile.vy/horizontal,sy=-missile.vx/horizontal;
-  const at=(along,side=0)=>project(missile.x+ux*along+sx*side,
-    missile.y+uy*along+sy*side,missile.z+uz*along);
+  const at=(along,side=0)=>project(missile.x+ux*along+sx*side*CONFIG.tank.missileWidthScale,
+    missile.y+uy*along+sy*side*CONFIG.tank.missileWidthScale,missile.z+uz*along);
   const nose=at(8),left=at(-2,-3),tail=at(-8),right=at(-2,3);
   ctx.lineWidth=1.7*project(missile.x,missile.y,missile.z).scale;
   ctx.shadowColor=wireColor(missile.z);
