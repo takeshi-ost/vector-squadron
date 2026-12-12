@@ -158,7 +158,10 @@ const CONFIG = {
     armorScore: 100, coreScore: 2000
   },
   tank: {
-    health: 50, turretRadius: 34, turretBottom: -12, turretTop: 20, laserInterval: 0.75,
+    turretRadius: 34, turretBottom: -12, turretTop: 20, laserInterval: 0.75,
+    missileInterval: 4.4, hatchOpenDuration: 0.4, hatchHoldDuration: 0.6, hatchCloseDuration: 0.4,
+    missileFireDelay: 0.55, missileLaunchDuration: 0.85, missileLaunchHeight: 110,
+    missileSpeed: 185, missileTurnRate: 0.7, missileDescentMin: 28, missileDescentMax: 95, missileLifetime: 10,
     upperLeg: 100, lowerLeg: 110, stepPeriod: 1.05, stanceFraction: 0.62, stepLift: 48,
     damagedStepDuration: 0.5,
     hopLoad: 0.65, hopFlight: 0.65, hopLanding: 0.3, hopHeight: 34, hopFootLift: 20,
@@ -212,6 +215,9 @@ const PATROL_ROUTES = [
 const WAVE_ORDER = ['formation', 'patrol', 'scatter', 'boss'];
 
 const TANK_TYPE = { id: 'walker-cylinder', tank: true, laserInterval: CONFIG.tank.laserInterval };
+const MISSILE_TANK_TYPE = { id: 'walker-missile', tank: true, missile: true };
+const TANK_TYPES = [TANK_TYPE, MISSILE_TANK_TYPE];
+const TANK_HATCHES = [-27,0,27].flatMap(y => [-1,1].map(side => ({ x: side*21, y, side })));
 
 const BOSS_TYPES = [
   { id: 'boss-0', strength: 0, laserInterval: 0.75, aimed: false },
@@ -360,8 +366,8 @@ function updateHud() {
   bossReadout.hidden = !boss;
   altitudeLabel.parentElement.hidden = !!boss || playerAltitudeLimit <= 0;
   if (boss) {
-    bossTarget.textContent = boss.type.tank ? 'TURRET' : boss.armor.length ? `ARMOR ${boss.armor.length}/${CONFIG.boss.armorLayers}` : 'CORE';
-    bossHP.textContent = boss.armor.at(-1)?.hp ?? boss.coreHP;
+    bossTarget.textContent = boss.type.tank ? 'LEGS' : boss.armor.length ? `ARMOR ${boss.armor.length}/${CONFIG.boss.armorLayers}` : 'CORE';
+    bossHP.textContent = boss.type.tank ? tankLivingLegs(boss).length : boss.armor.at(-1)?.hp ?? boss.coreHP;
   }
 }
 
@@ -793,6 +799,7 @@ function pointAlongLaser(bullet, secondsBehindHead) {
 }
 
 function enemyShotHitsShip(bullet, radius) {
+  if (bullet.missile && bullet.phase==='launch') return false;
   if (!bullet.laser) return collide(ship, bullet, radius, CONFIG.enemyShotAltitudeTolerance);
   const speedSquared = bullet.vx ** 2 + bullet.vy ** 2 + bullet.vz ** 2 || 1;
   const projection = ((bullet.x - ship.x) * bullet.vx + (bullet.y - ship.y) * bullet.vy
@@ -1037,7 +1044,8 @@ function shotEntryY(fromY, toY, targetY, halfDepth) {
 
 function scheduledBossType() {
   const encounter = Math.floor((stage - 1) / WAVE_ORDER.length);
-  return encounter % 2 === 1 ? TANK_TYPE : BOSS_TYPES[Math.floor(encounter / 2) % BOSS_TYPES.length];
+  return encounter % 2 === 1 ? TANK_TYPES[Math.floor(encounter / 2) % TANK_TYPES.length]
+    : BOSS_TYPES[Math.floor(encounter / 2) % BOSS_TYPES.length];
 }
 
 function createBoss(type = scheduledBossType()) {
@@ -1045,7 +1053,8 @@ function createBoss(type = scheduledBossType()) {
   return {
     ...point(W / 2, -38), type, activeTime: 0, fireTimer: 1.15, flash: 0, turretAngle: 0,
     spreadTimer: type.spreadInterval ?? Infinity,
-    coreHP: type.tank ? CONFIG.tank.health : rules.coreHP,
+    coreHP: type.tank ? null : rules.coreHP,
+    hatchAge: 0, hatchOpen: 0, missileVolley: -1,
     legHP: type.tank ? Array(8).fill(CONFIG.tank.legHP) : null,
     legFlash: type.tank ? Array(8).fill(0) : null,
     armor: type.tank ? [] : Array.from({ length: rules.armorLayers }, (_, i) => ({
@@ -1104,12 +1113,87 @@ function fireBossSpread(body) {
   sound(246, 174, 0.10, 0.035, 'sine');
 }
 
+function bossDefeated(body) {
+  return body.type.tank ? body.legHP.every(hp => hp <= 0) : body.coreHP <= 0;
+}
+
+function finishBoss(body) {
+  if (body.destroyed) return;
+  body.destroyed = true;
+  score += CONFIG.boss.coreScore;
+  burst(body.type.tank ? tankCentre(body) : body, '#dcdcdc', 55);
+  shake = 10;
+  sound(155,39,0.55,0.10,'sawtooth');
+}
+
+function fireTankMissiles(body) {
+  const rules = CONFIG.tank;
+  for (let id=0;id<TANK_HATCHES.length;id++) {
+    const hatch=TANK_HATCHES[id],origin=tankHullPoint(body,hatch.x,hatch.y,-9);
+    enemyShots.push({ ...origin, missile:true, phase:'launch', age:0, phaseAge:0,
+      startZ:origin.z, apex:Math.min(138,Math.max(100,origin.z+rules.missileLaunchHeight)),
+      vx:hatch.side*14,vy:(Math.floor(id/2)-1)*8,vz:0,trail:[],trailTimer:0 });
+  }
+  sound(220,70,0.32,0.045,'sawtooth');
+}
+
+function updateTankHatches(body,dt) {
+  const rules=CONFIG.tank;
+  body.hatchAge+=dt;
+  const cycle=Math.floor(body.hatchAge/rules.missileInterval),phase=body.hatchAge%rules.missileInterval;
+  const closeAt=rules.hatchOpenDuration+rules.hatchHoldDuration;
+  body.hatchOpen=phase<rules.hatchOpenDuration ? phase/rules.hatchOpenDuration
+    : phase<closeAt ? 1 : Math.max(0,1-(phase-closeAt)/rules.hatchCloseDuration);
+  if (phase>=rules.missileFireDelay && body.missileVolley!==cycle) {
+    body.missileVolley=cycle;
+    fireTankMissiles(body);
+  }
+}
+
+function updateTankMissile(missile,dt) {
+  const rules=CONFIG.tank;
+  missile.age+=dt;missile.phaseAge+=dt;
+  if (missile.phase==='launch') {
+    const u=clamp(missile.phaseAge/rules.missileLaunchDuration,0,1);
+    const z=mix(missile.startZ,missile.apex,1-(1-u)**2);
+    missile.vz=(z-missile.z)/dt;
+    missile.z=z;missile.x+=missile.vx*dt;missile.y+=missile.vy*dt;
+    if (u>=1) {
+      missile.phase='descending';missile.phaseAge=0;
+      const angle=Math.atan2(ship.y-missile.y,ship.x-missile.x);
+      missile.vx=Math.cos(angle)*80;missile.vy=Math.sin(angle)*80;missile.vz=-32;
+    }
+  } else {
+    const dx=ship.x-missile.x,dy=ship.y-missile.y;
+    const current=Math.atan2(missile.vy,missile.vx),desired=Math.atan2(dy,dx);
+    const delta=Math.atan2(Math.sin(desired-current),Math.cos(desired-current));
+    const heading=current+clamp(delta,-rules.missileTurnRate*dt,rules.missileTurnRate*dt);
+    const speed=mix(Math.hypot(missile.vx,missile.vy),rules.missileSpeed,1-Math.exp(-1.2*dt));
+    const timeToTarget=Math.max(0.35,Math.hypot(dx,dy)/rules.missileSpeed);
+    const descent=clamp((missile.z-ship.z)/timeToTarget,rules.missileDescentMin,rules.missileDescentMax);
+    missile.vx=Math.cos(heading)*speed;missile.vy=Math.sin(heading)*speed;
+    missile.vz=mix(missile.vz,-descent,1-Math.exp(-1.4*dt));
+    missile.x+=missile.vx*dt;missile.y+=missile.vy*dt;missile.z+=missile.vz*dt;
+    if (missile.z<=CONFIG.gridZ) {
+      missile.spent=true;
+      burst(point(missile.x,missile.y,CONFIG.gridZ),'#dcdcdc',9);
+    }
+  }
+  missile.trailTimer+=dt;
+  if (missile.trailTimer>=0.04) {
+    missile.trailTimer=0;
+    missile.trail.push(point(missile.x,missile.y,missile.z));
+    if (missile.trail.length>10)missile.trail.shift();
+  }
+}
+
 function updateBoss(dt) {
+  if (bossDefeated(boss)) return;
   const rules = CONFIG.boss;
   const mobility = boss.type.tank ? tankMobility(boss) : 1;
   groundDistance += CONFIG.groundScrollSpeed * mobility * dt;
   boss.flash = Math.max(0, boss.flash - dt);
-  if (boss.type.tank) aimTankTurret(boss);
+  if (boss.type.tank && !boss.type.missile) aimTankTurret(boss);
   const previousX = boss.x, previousY = boss.y;
   if (boss.y < rules.arrivalY && mobility > 0) {
     if (boss.type.tank) {
@@ -1132,6 +1216,10 @@ function updateBoss(dt) {
   } else {
     boss.x = W / 2 + Math.sin(boss.activeTime * 1.16) * rules.sway;
   }
+  if (boss.type.missile) {
+    updateTankHatches(boss,dt);
+    return;
+  }
   if (boss.type.tank) aimTankTurret(boss);
   boss.fireTimer -= dt;
   if (boss.fireTimer <= 0) {
@@ -1147,19 +1235,12 @@ function updateBoss(dt) {
 }
 
 function bossShotHit(body, shot, nextY) {
-  if (body.coreHP <= 0) return null;
+  if (bossDefeated(body)) return null;
   const rules = CONFIG.boss;
   const dx = Math.max(0, Math.abs(shot.x - body.x) - CONFIG.shotHalfSpread);
   if (body.type.tank) {
     const tank = CONFIG.tank;
-    const centre = tankCentre(body);
-    const coreDX = Math.max(0, Math.abs(shot.x - centre.x) - CONFIG.shotHalfSpread);
     let hit = null;
-    if (shot.z >= centre.z + tank.turretBottom && shot.z <= centre.z + tank.turretTop && coreDX <= tank.turretRadius) {
-      const depth = Math.sqrt(tank.turretRadius ** 2 - coreDX ** 2);
-      const y = shotEntryY(shot.y, nextY, centre.y, depth);
-      if (y !== -Infinity) hit = { y };
-    }
     for (let id = 0; id < 8; id++) {
       if (body.legHP[id] <= 0) continue;
       const joint = tankLegPose(body, id < 4 ? -1 : 1, id % 4).knee;
@@ -1197,6 +1278,7 @@ function damageBoss(hit, shot) {
       score += CONFIG.tank.legScore;
       shake = Math.max(shake, 4);
       sound(190, 65, 0.24, 0.055, 'triangle');
+      if (bossDefeated(boss)) finishBoss(boss);
     } else {
       burst(shot, '#dcdcdc', 4);
       sound(350, 230, 0.05, 0.025, 'square');
@@ -1204,6 +1286,7 @@ function damageBoss(hit, shot) {
     updateHud();
     return;
   }
+  if (boss.type.tank) return;
   boss.flash = 0.12;
   if (hit.layer) {
     if (--hit.layer.hp === 0) {
@@ -1216,10 +1299,7 @@ function damageBoss(hit, shot) {
       burst(shot, '#dcdcdc', 3);
     }
   } else if (--boss.coreHP === 0) {
-    score += rules.coreScore;
-    burst(boss.type.tank ? tankCentre(boss) : boss, '#dcdcdc', 55);
-    shake = 10;
-    sound(155, 39, 0.55, 0.10, 'sawtooth');
+    finishBoss(boss);
   } else {
     burst(shot, '#dcdcdc', 5);
   }
@@ -1465,12 +1545,15 @@ function simulate(dt) {
   enemies = enemies.filter(enemy => enemy.health > 0);
 
   for (const bullet of enemyShots) {
+    if (bullet.missile) { updateTankMissile(bullet,dt);continue; }
     bullet.x += bullet.vx * dt;
     bullet.y += bullet.vy * dt;
     bullet.z += bullet.vz * dt;
     if (bullet.laser) bullet.trailTime = Math.min(bullet.trailTime + dt, CONFIG.boss.laserLength / CONFIG.boss.laserSpeed);
   }
   enemyShots = enemyShots.filter(bullet => {
+    if (bullet.missile) return !bullet.spent && bullet.age<CONFIG.tank.missileLifetime
+      && bullet.x>-120 && bullet.x<W+120 && bullet.y>-100 && bullet.y<H+120 && bullet.z<158;
     const tail = bullet.laser ? pointAlongLaser(bullet, bullet.trailTime) : bullet;
     return tail.x > -20 && tail.x < W + 20 && tail.y > -20 && tail.y < H + 20
       && tail.z > FLOOR_ALTITUDE && tail.z < MAX_ALTITUDE + 35;
@@ -1483,7 +1566,7 @@ function simulate(dt) {
     || groundEnemies.some(enemy => hitsGround(ship, enemy, playerHitRadius))
     || rotors.some(body => rotorHitsShip(body, ship, playerHitRadius))) {
     lose();
-  } else if (boss ? boss.coreHP <= 0
+  } else if (boss ? bossDefeated(boss)
     : wave === 'rotor' ? rotors.every(body => body.frontY - body.length > H + 40) : enemies.length === 0) {
     clearStage();
   }
@@ -2190,9 +2273,49 @@ function tankLegPose(body, side, index) {
   return { hip, knee, foot };
 }
 
+function drawTankHatches(body,at,closed) {
+  const angle=body.hatchOpen*Math.PI/2,deck=-13;
+  for (const hatch of TANK_HATCHES) {
+    const hinge=hatch.x+hatch.side*10;
+    closed([at(hatch.x-10,hatch.y-9,deck),at(hatch.x+10,hatch.y-9,deck),
+      at(hatch.x+10,hatch.y+9,deck),at(hatch.x-10,hatch.y+9,deck)]);
+    const inner=hinge-hatch.side*20*Math.cos(angle),height=deck+20*Math.sin(angle);
+    const lid=[at(hinge,hatch.y-9,deck),at(inner,hatch.y-9,height),
+      at(inner,hatch.y+9,height),at(hinge,hatch.y+9,deck)];
+    closed(lid);strokeWire(lid[0],lid[2]);
+  }
+}
+
+function drawTankMissile(missile) {
+  ctx.save();
+  const alpha=ctx.globalAlpha;
+  for(let i=1;i<missile.trail.length;i++) {
+    const a=missile.trail[i-1],b=missile.trail[i];
+    ctx.globalAlpha=alpha*(i/missile.trail.length)*0.4;
+    ctx.lineWidth=1;
+    strokeWire(project(a.x,a.y,a.z),project(b.x,b.y,b.z));
+  }
+  ctx.globalAlpha=alpha;
+  const speed=Math.hypot(missile.vx,missile.vy,missile.vz)||1;
+  const ux=missile.vx/speed,uy=missile.vy/speed,uz=missile.vz/speed;
+  const horizontal=Math.hypot(missile.vx,missile.vy)||1;
+  const sx=missile.vy/horizontal,sy=-missile.vx/horizontal;
+  const at=(along,side=0)=>project(missile.x+ux*along+sx*side,
+    missile.y+uy*along+sy*side,missile.z+uz*along);
+  const nose=at(8),left=at(-2,-3),tail=at(-8),right=at(-2,3);
+  ctx.lineWidth=1.7*project(missile.x,missile.y,missile.z).scale;
+  ctx.shadowColor=wireColor(missile.z);
+  strokeWire(nose,left);strokeWire(left,tail);strokeWire(tail,right);strokeWire(right,nose);
+  strokeWire(left,at(-8,-5));strokeWire(at(-8,-5),tail);
+  strokeWire(right,at(-8,5));strokeWire(at(-8,5),tail);
+  ctx.globalAlpha=alpha*0.7;
+  strokeWire(tail,at(-12-Math.sin(missile.age*40)*3));
+  ctx.restore();
+}
+
 function drawTank(body) {
   const alpha = fieldAlpha(body.x, body.y);
-  if (body.coreHP <= 0 || alpha <= 0) return;
+  if (bossDefeated(body) || alpha <= 0) return;
   const worldAt = (x, y, z) => project(x, y, z);
   const at = (x, y, z) => {
     const p = tankHullPoint(body, x, y, z);
@@ -2235,6 +2358,11 @@ function drawTank(body) {
   closed(topPoints);closed(bottomPoints);
   for(let i=0;i<top.length;i++)strokeWire(topPoints[i],bottomPoints[i]);
 
+  if (body.type.missile) {
+    drawTankHatches(body,at,closed);
+    ctx.restore();
+    return;
+  }
   const turret = CONFIG.tank;
   const rings = [turret.turretBottom,turret.turretTop].map(z=>
     Array.from({length:16},(_,i)=>turretAt(Math.cos(i*TAU/16)*turret.turretRadius, Math.sin(i*TAU/16)*turret.turretRadius,z)));
@@ -2338,6 +2466,7 @@ function draw() {
   for (const bullet of enemyShots) {
     const p = project(bullet.x, bullet.y, bullet.z);
     ctx.globalAlpha = fieldAlpha(bullet.x, bullet.y);
+    if (bullet.missile) { drawTankMissile(bullet);continue; }
     if (bullet.laser) {
       const tail = pointAlongLaser(bullet, bullet.trailTime);
       ctx.lineWidth = 4.5 * p.scale;
