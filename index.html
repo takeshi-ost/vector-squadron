@@ -161,8 +161,8 @@ const CONFIG = {
     turretRadius: 34, turretBottom: -12, turretTop: 20, laserInterval: 0.75,
     missileInterval: 4.4, hatchOpenDuration: 0.16, hatchOpenDelay: 0.12, hatchCloseDuration: 0.14,
     hatchFirePause: 0.08, hatchClosePause: 0.08,
-    missileSalvos: 2, missileSalvoPause: 0.28,
-    missilePairDelay: 0.12, missileLaunchDuration: 0.85 * 2 / 1.5 / 1.2, missileLaunchHeight: 220,
+    missileSalvos: 2,
+    missilePairDelay: 0.2, missileLaunchDuration: 0.85 * 2 / 1.5 / 1.2, missileLaunchHeight: 220,
     missileSpeed: 333, missileInitialSpeed: 144, missileInitialDescent: 57.6, missileTurnRate: 0.45, missileWidthScale: 0.5, missileTrailPoints: 10, missileTrailInterval: 0.12,
     missileDescentMin: 50.4, missileDescentMax: 171, missileLifetime: 10,
     upperLeg: 100, lowerLeg: 110, stepPeriod: 1.05, stanceFraction: 0.62, stepLift: 48,
@@ -1147,7 +1147,7 @@ function updateTankHatches(body,dt) {
   const allOpenAt=2*rules.hatchOpenDelay+rules.hatchOpenDuration;
   const fireAt=allOpenAt+rules.hatchFirePause;
   const salvoDuration=2*rules.missilePairDelay;
-  const salvoStride=salvoDuration+rules.missileSalvoPause;
+  const salvoStride=3*rules.missilePairDelay;
   const closeAt=fireAt+(rules.missileSalvos-1)*salvoStride+salvoDuration+rules.hatchClosePause;
   // Fast motion followed by a firm stop, with no drift while fully open.
   const snap=u=>1-(1-clamp(u,0,1))**3;
