@@ -163,7 +163,7 @@ const CONFIG = {
     hatchFirePause: 0.08, hatchClosePause: 0.08,
     missileSalvos: 2, missileSalvoPause: 0.28,
     missilePairDelay: 0.12, missileLaunchDuration: 0.85 * 2 / 1.5 / 1.2, missileLaunchHeight: 220,
-    missileSpeed: 333, missileInitialSpeed: 144, missileInitialDescent: 57.6, missileTurnRate: 0.45, missileWidthScale: 0.5, missileTrailPoints: 30,
+    missileSpeed: 333, missileInitialSpeed: 144, missileInitialDescent: 57.6, missileTurnRate: 0.45, missileWidthScale: 0.5, missileTrailPoints: 10, missileTrailInterval: 0.12,
     missileDescentMin: 50.4, missileDescentMax: 171, missileLifetime: 10,
     upperLeg: 100, lowerLeg: 110, stepPeriod: 1.05, stanceFraction: 0.62, stepLift: 48,
     damagedStepDuration: 0.5,
@@ -1197,7 +1197,7 @@ function updateTankMissile(missile,dt) {
     }
   }
   missile.trailTimer+=dt;
-  if (missile.trailTimer>=0.04) {
+  if (missile.trailTimer>=rules.missileTrailInterval) {
     missile.trailTimer=0;
     missile.trail.push(point(missile.x,missile.y,missile.z));
     if (missile.trail.length>rules.missileTrailPoints)missile.trail.shift();
@@ -2307,11 +2307,19 @@ function drawTankHatches(body,at,closed) {
 function drawTankMissile(missile) {
   ctx.save();
   const alpha=ctx.globalAlpha;
-  for(let i=1;i<missile.trail.length;i++) {
-    const a=missile.trail[i-1],b=missile.trail[i];
-    ctx.globalAlpha=alpha;
-    ctx.lineWidth=1.55*project(b.x,b.y,b.z).scale;
-    strokeWire(project(a.x,a.y,a.z),project(b.x,b.y,b.z));
+  // Sparse straight segments keep the same trail duration with fewer draw calls.
+  // Approximate height color per segment; no CanvasGradient allocation is needed.
+  const trail=missile.trail;
+  ctx.lineWidth=1;
+  let previous=trail.length ? project(trail[0].x,trail[0].y,trail[0].z) : null;
+  for(let i=1;i<trail.length;i++) {
+    const sample=trail[i],current=project(sample.x,sample.y,sample.z);
+    ctx.globalAlpha=alpha*(i/trail.length)*0.4;
+    ctx.strokeStyle=wireColor((trail[i-1].z+sample.z)/2);
+    ctx.beginPath();
+    segment(previous,current);
+    ctx.stroke();
+    previous=current;
   }
   ctx.globalAlpha=alpha;
   const speed=Math.hypot(missile.vx,missile.vy,missile.vz)||1;
