@@ -159,10 +159,11 @@ const CONFIG = {
   },
   tank: {
     turretRadius: 34, turretBottom: -12, turretTop: 20, laserInterval: 0.75,
-    missileInterval: 4.4, hatchOpenDuration: 0.4, hatchHoldDuration: 0.6, hatchCloseDuration: 0.4,
-    missileFireDelay: 0.55, missilePairDelay: 0.2, missileLaunchDuration: 0.85 * 2 / 1.5, missileLaunchHeight: 220,
-    missileSpeed: 277.5, missileInitialSpeed: 120, missileInitialDescent: 48, missileTurnRate: 0.35, missileWidthScale: 0.5, missileTrailPoints: 30,
-    missileDescentMin: 42, missileDescentMax: 142.5, missileLifetime: 10,
+    missileInterval: 4.4, hatchOpenDuration: 0.4, hatchOpenDelay: 0.2, hatchCloseDuration: 0.4,
+    hatchFirePause: 0.15, hatchClosePause: 0.15,
+    missilePairDelay: 0.2, missileLaunchDuration: 0.85 * 2 / 1.5 / 1.2, missileLaunchHeight: 220,
+    missileSpeed: 333, missileInitialSpeed: 144, missileInitialDescent: 57.6, missileTurnRate: 0.45, missileWidthScale: 0.5, missileTrailPoints: 30,
+    missileDescentMin: 50.4, missileDescentMax: 171, missileLifetime: 10,
     upperLeg: 100, lowerLeg: 110, stepPeriod: 1.05, stanceFraction: 0.62, stepLift: 48,
     damagedStepDuration: 0.5,
     hopLoad: 0.65, hopFlight: 0.65, hopLanding: 0.3, hopHeight: 34, hopFootLift: 20,
@@ -1055,7 +1056,7 @@ function createBoss(type = scheduledBossType()) {
     ...point(W / 2, -38), type, activeTime: 0, fireTimer: 1.15, flash: 0, turretAngle: 0,
     spreadTimer: type.spreadInterval ?? Infinity,
     coreHP: type.tank ? null : rules.coreHP,
-    hatchAge: 0, hatchOpen: 0, missileVolley: -1,
+    hatchAge: 0, hatchOpen: [0,0,0], missileVolley: -1,
     legHP: type.tank ? Array(8).fill(CONFIG.tank.legHP) : null,
     legFlash: type.tank ? Array(8).fill(0) : null,
     armor: type.tank ? [] : Array.from({ length: rules.armorLayers }, (_, i) => ({
@@ -1133,7 +1134,7 @@ function fireTankMissiles(body, row) {
     const hatch=TANK_HATCHES[id],origin=tankHullPoint(body,hatch.x,hatch.y,-9);
     enemyShots.push({ ...origin, missile:true, phase:'launch', age:0, phaseAge:0,
       startZ:origin.z, apex:origin.z+rules.missileLaunchHeight,
-      vx:hatch.side*21,vy:hatch.y/27*12,vz:0,trail:[],trailTimer:0 });
+      vx:hatch.side*25.2,vy:hatch.y/27*14.4,vz:0,trail:[],trailTimer:0 });
   }
   sound(220,70,0.32,0.045,'sawtooth');
 }
@@ -1142,12 +1143,15 @@ function updateTankHatches(body,dt) {
   const rules=CONFIG.tank;
   body.hatchAge+=dt;
   const cycle=Math.floor(body.hatchAge/rules.missileInterval),phase=body.hatchAge%rules.missileInterval;
-  const closeAt=rules.hatchOpenDuration+rules.hatchHoldDuration;
-  body.hatchOpen=phase<rules.hatchOpenDuration ? phase/rules.hatchOpenDuration
-    : phase<closeAt ? 1 : Math.max(0,1-(phase-closeAt)/rules.hatchCloseDuration);
+  const allOpenAt=2*rules.hatchOpenDelay+rules.hatchOpenDuration;
+  const fireAt=allOpenAt+rules.hatchFirePause;
+  const closeAt=fireAt+2*rules.missilePairDelay+rules.hatchClosePause;
   for (let row=0;row<3;row++) {
+    body.hatchOpen[row]=phase<closeAt
+      ? clamp((phase-row*rules.hatchOpenDelay)/rules.hatchOpenDuration,0,1)
+      : Math.max(0,1-(phase-closeAt)/rules.hatchCloseDuration);
     const volley=cycle*3+row;
-    if (phase>=rules.missileFireDelay+row*rules.missilePairDelay && body.missileVolley<volley) {
+    if (phase>=fireAt+row*rules.missilePairDelay && body.missileVolley<volley) {
       body.missileVolley=volley;
       fireTankMissiles(body,row);
     }
@@ -2278,8 +2282,9 @@ function tankLegPose(body, side, index) {
 }
 
 function drawTankHatches(body,at,closed) {
-  const angle=body.hatchOpen*Math.PI/2,deck=-13;
-  for (const hatch of TANK_HATCHES) {
+  const deck=-13;
+  for (let id=0;id<TANK_HATCHES.length;id++) {
+    const hatch=TANK_HATCHES[id],angle=body.hatchOpen[Math.floor(id/2)]*Math.PI/2;
     const hinge=hatch.x+hatch.side*10;
     closed([at(hatch.x-10,hatch.y-9,deck),at(hatch.x+10,hatch.y-9,deck),
       at(hatch.x+10,hatch.y+9,deck),at(hatch.x-10,hatch.y+9,deck)]);
@@ -2295,8 +2300,8 @@ function drawTankMissile(missile) {
   const alpha=ctx.globalAlpha;
   for(let i=1;i<missile.trail.length;i++) {
     const a=missile.trail[i-1],b=missile.trail[i];
-    ctx.globalAlpha=alpha*(i/missile.trail.length)*0.4;
-    ctx.lineWidth=1;
+    ctx.globalAlpha=alpha;
+    ctx.lineWidth=1.55*project(b.x,b.y,b.z).scale;
     strokeWire(project(a.x,a.y,a.z),project(b.x,b.y,b.z));
   }
   ctx.globalAlpha=alpha;
