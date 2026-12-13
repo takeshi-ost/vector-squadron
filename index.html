@@ -138,6 +138,8 @@ const CONFIG = {
   entryDuration: 2.2,
   lowFlyby: { altitude: -180, speed: 310, turnY: 50, turnRadiusY: 42,
     turnDuration: 0.9, joinDuration: 0.9, rowDelay: 0.12 },
+  vSquad: { count: 7, groups: 3, wingDepth: 22, entryDuration: 3.6,
+    climbStartY: 480, turnResponse: 5, shotInterval: 1.5 },
   diveInterval: 2.7,
   minDiveInterval: 0.95,
   patrolShotInterval: 1.55,
@@ -218,6 +220,7 @@ const PATROL_ROUTES = [
 ];
 
 const WAVE_ORDER = ['formation', 'patrol', 'scatter', 'boss'];
+const V_SQUAD_PATTERNS = ['straight','diagonal','weave','circle'];
 
 const TANK_TYPE = { id: 'walker-cylinder', tank: true, laserInterval: CONFIG.tank.laserInterval };
 const MISSILE_TANK_TYPE = { id: 'walker-missile', tank: true, missile: true };
@@ -283,6 +286,8 @@ let groundSpawnTimer = 0;
 let attackTimer = 0;
 let wave = 'formation';
 let patrol = null;
+let vSquad = null;
+let vSquadPlans = [];
 let formationLayout = FORMATION_LAYOUTS[0];
 let parentFormation = false;
 let formationEntryType = 'curve';
@@ -369,11 +374,14 @@ function showMode(next) {
 function updateHud() {
   stageLabel.textContent = String(stage).padStart(2, '0');
   scoreLabel.textContent = String(score).padStart(6, '0');
-  bossReadout.hidden = !boss;
+  bossReadout.hidden = !boss && wave !== 'v-squad';
   altitudeLabel.parentElement.hidden = !!boss || playerAltitudeLimit <= 0;
   if (boss) {
     bossTarget.textContent = boss.type.tank ? 'LEGS' : boss.armor.length ? `ARMOR ${boss.armor.length}/${CONFIG.boss.armorLayers}` : 'CORE';
     bossHP.textContent = boss.type.tank ? tankLivingLegs(boss).length : boss.armor.at(-1)?.hp ?? boss.coreHP;
+  } else if (wave === 'v-squad' && vSquad) {
+    bossTarget.textContent='SQUAD';
+    bossHP.textContent=`${vSquad.index+1}/${CONFIG.vSquad.groups}`;
   }
 }
 
@@ -394,6 +402,8 @@ function beginStage(retry = false) {
   groundEnemies = [];
   shotTimer = 0;
   wave = WAVE_ORDER[(stage - 1) % WAVE_ORDER.length];
+  if (wave === 'scatter' && Math.floor((stage-1)/WAVE_ORDER.length)%2) wave='v-squad';
+  vSquad=null;
   boss = wave === 'boss' ? createBoss(retry ? boss?.type : undefined) : null;
   rotors = wave === 'rotor' ? Array.from({ length: CONFIG.rotor.count }, (_, index) => {
     const margin = CONFIG.rotor.coreRadius + 20;
@@ -402,6 +412,7 @@ function beginStage(retry = false) {
   }) : [];
   if (!retry) {
     patrol = wave === 'patrol' ? buildPatrol() : null;
+    if (wave === 'v-squad') vSquadPlans=Array.from({length:CONFIG.vSquad.groups},()=>buildVSquadPlan());
     if (wave === 'formation') {
       formationEntryType = Math.floor((stage-1)/WAVE_ORDER.length)%2 ? 'low-flyby' : 'curve';
       formationLayout = FORMATION_LAYOUTS[Math.floor(Math.random() * FORMATION_LAYOUTS.length)];
@@ -412,7 +423,7 @@ function beginStage(retry = false) {
   shots = [];
   enemyShots = [];
   formationDepthRows = CONFIG.depthRows * (parentFormation ? 2 : 1);
-  enemies = boss || wave === 'rotor' ? [] : Array.from({ length: formationDepthRows }, (_, row) =>
+  enemies = boss || wave === 'rotor' || wave === 'v-squad' ? [] : Array.from({ length: formationDepthRows }, (_, row) =>
     Array.from({ length: CONFIG.columns }, (_, column) => {
       const side = column < CONFIG.columns / 2 ? -1 : 1;
       const columnsOnSide = side < 0 ? Math.ceil(CONFIG.columns / 2) : Math.floor(CONFIG.columns / 2);
@@ -438,7 +449,8 @@ function beginStage(retry = false) {
       });
     }
   }
-  if (wave === 'patrol') arrangePatrolTrains();
+  if (wave === 'v-squad') spawnVSquad(0);
+  else if (wave === 'patrol') arrangePatrolTrains();
   else if (wave === 'formation') for (const enemy of enemies) {
     enemy.flyby = formationEntryType === 'low-flyby';
     if (enemy.flyby) {
@@ -667,6 +679,99 @@ function lowFlybyPosition(enemy,t) {
   const reach=Math.min(35,Math.max(0,(target.y-start.y)/3));
   return cubic(start,point(x,start.y+reach,0),point(target.x,target.y-reach,target.z),target,
     clamp((age-approach-rules.turnDuration)/rules.joinDuration,0,1));
+}
+
+// These small groups are rigid V formations: casualties leave vacant slots.
+function buildVSquadPlan() {
+  const halfWidth=(CONFIG.columns-1)*CONFIG.slotGapX/4;
+  const radius=Math.hypot(halfWidth,Math.floor(CONFIG.vSquad.count/2)*CONFIG.vSquad.wingDepth);
+  const nearScale=project(W/2,H+85+radius,CONFIG.lowFlyby.altitude).scale;
+  const extent=Math.max(1,(W/2-22)/nearScale-radius);
+  const spawnX=random(W/2-extent,W/2+extent);
+  const pattern=V_SQUAD_PATTERNS[Math.floor(Math.random()*V_SQUAD_PATTERNS.length)];
+  const endX=pattern==='diagonal' ? W-spawnX : spawnX;
+  return {pattern,spawnX,extent,phase:Math.asin(clamp((endX-W/2)/extent,-1,1)),direction:Math.random()<0.5?-1:1};
+}
+
+function vSquadAnchor(plan,age) {
+  const rules=CONFIG.vSquad,t=Math.max(0,age-rules.entryDuration),w=plan.direction;
+  const phase=plan.phase,span=plan.extent;
+  let x=plan.spawnX,y=240;
+  if(plan.pattern==='diagonal') {
+    const a=phase+w*t*0.55;
+    x=W/2+span*Math.sin(a);y=240+70*(Math.sin(a)-Math.sin(phase));
+  } else if(plan.pattern==='weave') {
+    x=W/2+span*Math.sin(phase+w*t*0.9);y=240+85*Math.sin(t*0.5);
+  } else if(plan.pattern==='circle') {
+    const a=phase+w*t*0.65;
+    x=W/2+span*Math.sin(a);y=270+100*Math.cos(a);
+  } else y=240+95*Math.sin(t*0.65);
+  if(age>=rules.entryDuration) return point(x,y,0);
+  const u=clamp(age/rules.entryDuration,0,1),endY=y;
+  const riseAt=(H+85-rules.climbStartY)/(H+85-endY);
+  const rise=clamp((u-riseAt)/(1-riseAt),0,1),smooth=rise*rise*(3-2*rise);
+  y=mix(H+85,endY,u);
+  if(plan.pattern==='diagonal') x=mix(plan.spawnX,W-plan.spawnX,u*u*(3-2*u));
+  else if(plan.pattern==='weave') x=W/2+span*Math.sin(phase+w*TAU*u);
+  else if(plan.pattern==='circle') {
+    x=W/2+span*Math.sin(phase+w*TAU*rise);
+    y+=70*(1-Math.cos(TAU*rise));
+  }
+  return point(x,y,CONFIG.lowFlyby.altitude*(1-smooth));
+}
+
+function vSquadPose(group,age,dt) {
+  const p=vSquadAnchor(group.plan,age),ahead=vSquadAnchor(group.plan,age+0.003);
+  const dx=ahead.x-p.x,dy=ahead.y-p.y,dz=ahead.z-p.z;
+  const yaw=Math.atan2(-dx,dy),pitch=Math.atan2(dz,Math.hypot(dx,dy));
+  const turn=1-Math.exp(-CONFIG.vSquad.turnResponse*dt);
+  const delta=Math.atan2(Math.sin(yaw-group.yaw),Math.cos(yaw-group.yaw));
+  return {p,yaw:group.yaw+delta*turn,pitch:mix(group.pitch,pitch,turn)};
+}
+
+function vSquadMember(enemy,pose) {
+  const s=Math.sin(pose.yaw),c=Math.cos(pose.yaw),cp=Math.cos(pose.pitch),sp=Math.sin(pose.pitch);
+  return point(pose.p.x+c*enemy.vAcross+s*cp*enemy.vBehind,
+    pose.p.y+s*enemy.vAcross-c*cp*enemy.vBehind,pose.p.z-sp*enemy.vBehind);
+}
+
+function spawnVSquad(index) {
+  const plan=vSquadPlans[index];
+  vSquad={index,plan,age:0,yaw:Math.PI,pitch:0,fireTimer:CONFIG.vSquad.shotInterval};
+  const halfWidth=(CONFIG.columns-1)*CONFIG.slotGapX/4,ranks=Math.floor(CONFIG.vSquad.count/2);
+  enemies=Array.from({length:CONFIG.vSquad.count},(_,id)=>{
+    const rank=id===0?0:Math.ceil(id/2),side=id%2?-1:1,layer=id%CONFIG.altitudeLayers.length;
+    const role={...CONFIG.altitudeLayers[layer],health:1};
+    const enemy={role,layer,health:1,state:'v-squad',angle:Math.PI,pitch:0,hit:0,
+      vAcross:side*rank*halfWidth/ranks,vBehind:rank*CONFIG.vSquad.wingDepth};
+    setPosition(enemy,vSquadMember(enemy,{p:vSquadAnchor(plan,0),yaw:vSquad.yaw,pitch:0}));
+    return enemy;
+  });
+  updateHud();
+}
+
+function updateVSquad(dt) {
+  const group=vSquad;
+  let fraction=1,pose,positions,age;
+  for(let attempt=0;attempt<12;attempt++) {
+    age=group.age+dt*difficulty()*fraction;
+    pose=vSquadPose(group,age,dt*fraction);
+    positions=enemies.map(enemy=>vSquadMember(enemy,pose));
+    const distance=Math.max(0,...positions.map((p,i)=>Math.hypot(p.x-enemies[i].x,p.y-enemies[i].y,p.z-enemies[i].z)));
+    if(distance<=ENEMY_FAST_SPEED*dt+1e-6) break;
+    fraction*=ENEMY_FAST_SPEED*dt/distance*0.99;
+  }
+  group.age=age;group.yaw=pose.yaw;group.pitch=pose.pitch;
+  for(let i=0;i<enemies.length;i++) {
+    const enemy=enemies[i];setPosition(enemy,positions[i]);
+    enemy.angle=pose.yaw;enemy.pitch=pose.pitch;enemy.hit=Math.max(0,enemy.hit-dt);
+  }
+  if(group.age<CONFIG.vSquad.entryDuration||!enemies.length) return;
+  group.fireTimer-=dt;
+  if(group.fireTimer<=0) {
+    enemyFire(enemies[Math.floor(Math.random()*enemies.length)]);
+    group.fireTimer=CONFIG.vSquad.shotInterval;
+  }
 }
 
 function startEntry(enemy, dt) {
@@ -1549,6 +1654,7 @@ function simulate(dt) {
   stageTime += dt;
   if (boss) updateBoss(dt);
   else if (wave === 'rotor') updateRotors(dt);
+  else if (wave === 'v-squad') { updateGroundEnemies(dt);updateVSquad(dt); }
   else {
     updateGroundEnemies(dt);
     for (const enemy of enemies) moveEnemy(enemy, dt);
@@ -1636,7 +1742,8 @@ function simulate(dt) {
     lose();
   } else if (boss ? bossDefeated(boss)
     : wave === 'rotor' ? rotors.every(body => body.frontY - body.length > H + 40) : enemies.length === 0) {
-    clearStage();
+    if(wave==='v-squad' && vSquad.index+1<CONFIG.vSquad.groups) spawnVSquad(vSquad.index+1);
+    else clearStage();
   }
 }
 
