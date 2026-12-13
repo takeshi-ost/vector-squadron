@@ -139,7 +139,8 @@ const CONFIG = {
   lowFlyby: { altitude: -180, speed: 310, turnY: 50, turnRadiusY: 42,
     turnDuration: 0.9, joinDuration: 0.9, rowDelay: 0.12 },
   vSquad: { count: 7, groups: 3, wingDepth: 22, entryDuration: 3.6,
-    climbStartY: 480, turnResponse: 5, shotInterval: 1.5 },
+    climbStartY: 480, joinDuration: 1.8, acceleration: 480, leaderMaxSpeed: 280, followerMaxSpeed: 300,
+    followResponse: 2, separation: 24, traceLength: 64, shotInterval: 1.5 },
   diveInterval: 2.7,
   minDiveInterval: 0.95,
   patrolShotInterval: 1.55,
@@ -681,7 +682,7 @@ function lowFlybyPosition(enemy,t) {
     clamp((age-approach-rules.turnDuration)/rules.joinDuration,0,1));
 }
 
-// These small groups are rigid V formations: casualties leave vacant slots.
+// Each wing follows the recent wake of the bird ahead, with individual steering.
 function buildVSquadPlan() {
   const halfWidth=(CONFIG.columns-1)*CONFIG.slotGapX/4;
   const radius=Math.hypot(halfWidth,Math.floor(CONFIG.vSquad.count/2)*CONFIG.vSquad.wingDepth);
@@ -693,84 +694,189 @@ function buildVSquadPlan() {
   return {pattern,spawnX,extent,phase:Math.asin(clamp((endX-W/2)/extent,-1,1)),direction:Math.random()<0.5?-1:1};
 }
 
-function vSquadAnchor(plan,age) {
-  const rules=CONFIG.vSquad,t=Math.max(0,age-rules.entryDuration),w=plan.direction;
-  const phase=plan.phase,span=plan.extent;
-  let x=plan.spawnX,y=240;
-  if(plan.pattern==='diagonal') {
-    const a=phase+w*t*0.55;
-    x=W/2+span*Math.sin(a);y=240+70*(Math.sin(a)-Math.sin(phase));
-  } else if(plan.pattern==='weave') {
-    x=W/2+span*Math.sin(phase+w*t*0.9);y=240+85*Math.sin(t*0.5);
-  } else if(plan.pattern==='circle') {
-    const a=phase+w*t*0.65;
-    x=W/2+span*Math.sin(a);y=270+100*Math.cos(a);
-  } else y=240+95*Math.sin(t*0.65);
-  if(age>=rules.entryDuration) return point(x,y,0);
-  const u=clamp(age/rules.entryDuration,0,1),endY=y;
-  const riseAt=(H+85-rules.climbStartY)/(H+85-endY);
-  const rise=clamp((u-riseAt)/(1-riseAt),0,1),smooth=rise*rise*(3-2*rise);
-  y=mix(H+85,endY,u);
-  if(plan.pattern==='diagonal') x=mix(plan.spawnX,W-plan.spawnX,u*u*(3-2*u));
-  else if(plan.pattern==='weave') x=W/2+span*Math.sin(phase+w*TAU*u);
-  else if(plan.pattern==='circle') {
-    x=W/2+span*Math.sin(phase+w*TAU*rise);
-    y+=70*(1-Math.cos(TAU*rise));
+function vSquadCruise(plan,t) {
+  const a=plan.phase+plan.direction*t*0.6,span=plan.extent;
+  if(plan.pattern==='straight'||plan.pattern==='diagonal') {
+    // Straight legs joined by genuine circular turns, never an in-place reversal.
+    const r=span*0.8,run=plan.pattern==='diagonal'?60:140,length=2*run+TAU*r;
+    let d=((t*80*plan.direction+plan.phase*r)%length+length)%length,x,y;
+    if(d<run){x=-r;y=-run/2+d;}
+    else if(d<run+Math.PI*r){const angle=Math.PI-(d-run)/r;x=r*Math.cos(angle);y=run/2+r*Math.sin(angle);}
+    else if(d<2*run+Math.PI*r){x=r;y=run/2-(d-run-Math.PI*r);}
+    else {const angle=-(d-2*run-Math.PI*r)/r;x=r*Math.cos(angle);y=-run/2+r*Math.sin(angle);}
+    const tilt=plan.pattern==='diagonal'?0.35:0;
+    const center=plan.pattern==='straight'?clamp(plan.spawnX,W/2-20,W/2+20):W/2;
+    return point(center+x*Math.cos(tilt)-y*Math.sin(tilt),270+x*Math.sin(tilt)+y*Math.cos(tilt),0);
   }
+  if(plan.pattern==='weave') return point(W/2+span*0.9*Math.sin(a),270+105*Math.sin(2*a),0);
+  return point(W/2+span*0.95*Math.sin(a),270+span*0.95*Math.cos(a),0);
+}
+
+function vSquadEntry(plan,u) {
+  const rules=CONFIG.vSquad,span=plan.extent,w=plan.direction;
+  let x=plan.spawnX;
+  if(plan.pattern==='diagonal') x=mix(plan.spawnX,W-plan.spawnX,u*u*(3-2*u));
+  else if(plan.pattern==='weave') x=W/2+span*Math.sin(plan.phase+w*Math.PI*u);
+  else if(plan.pattern==='circle') x=W/2+span*Math.sin(plan.phase+w*TAU*u);
+  const y=mix(H+85,240,u),riseAt=(H+85-rules.climbStartY)/(H+85-240);
+  const rise=clamp((u-riseAt)/(1-riseAt),0,1),smooth=rise*rise*(3-2*rise);
   return point(x,y,CONFIG.lowFlyby.altitude*(1-smooth));
 }
 
-function vSquadPose(group,age,dt) {
-  const p=vSquadAnchor(group.plan,age),ahead=vSquadAnchor(group.plan,age+0.003);
-  const dx=ahead.x-p.x,dy=ahead.y-p.y,dz=ahead.z-p.z;
-  const yaw=Math.atan2(-dx,dy),pitch=Math.atan2(dz,Math.hypot(dx,dy));
-  const turn=1-Math.exp(-CONFIG.vSquad.turnResponse*dt);
-  const delta=Math.atan2(Math.sin(yaw-group.yaw),Math.cos(yaw-group.yaw));
-  return {p,yaw:group.yaw+delta*turn,pitch:mix(group.pitch,pitch,turn)};
+function vSquadAnchor(plan,age) {
+  const rules=CONFIG.vSquad;
+  if(age<rules.entryDuration) return vSquadEntry(plan,Math.max(0,age/rules.entryDuration));
+  const t=age-rules.entryDuration;
+  if(t>=rules.joinDuration) return vSquadCruise(plan,t);
+  // A tangent-matched bridge replaces the old stop-and-reverse at altitude zero.
+  const start=vSquadEntry(plan,1),before=vSquadEntry(plan,0.999);
+  const end=vSquadCruise(plan,rules.joinDuration),after=vSquadCruise(plan,rules.joinDuration+0.01);
+  const dx=(start.x-before.x)/(rules.entryDuration*0.001);
+  const reach=rules.joinDuration/3;
+  return cubic(start,point(clamp(start.x+dx*reach,55,W-55),start.y-645/rules.entryDuration*reach,0),
+    point(end.x-(after.x-end.x)/0.01*reach,end.y-(after.y-end.y)/0.01*reach,0),end,t/rules.joinDuration);
 }
 
-function vSquadMember(enemy,pose) {
-  const s=Math.sin(pose.yaw),c=Math.cos(pose.yaw),cp=Math.cos(pose.pitch),sp=Math.sin(pose.pitch);
-  return point(pose.p.x+c*enemy.vAcross+s*cp*enemy.vBehind,
-    pose.p.y+s*enemy.vAcross-c*cp*enemy.vBehind,pose.p.z-sp*enemy.vBehind);
+function seedVSquadTrace(enemy) {
+  const length=Math.hypot(enemy.vx,enemy.vy,enemy.vz)||1;
+  enemy.vTrace=Array.from({length:33},(_,i)=>{
+    const d=(32-i)*4;
+    return point(enemy.x-enemy.vx/length*d,enemy.y-enemy.vy/length*d,enemy.z-enemy.vz/length*d);
+  });
+}
+
+function recordVSquadTrace(enemy) {
+  const trace=enemy.vTrace,last=trace.at(-1);
+  if(Math.hypot(enemy.x-last.x,enemy.y-last.y,enemy.z-last.z)<2) return;
+  trace.push(point(enemy.x,enemy.y,enemy.z));
+  if(trace.length>CONFIG.vSquad.traceLength)trace.shift();
+}
+
+function sampleVSquadTrace(enemy,behind) {
+  let newer=enemy;
+  for(let i=enemy.vTrace.length-1;i>=0;i--) {
+    const older=enemy.vTrace[i],dx=newer.x-older.x,dy=newer.y-older.y,dz=newer.z-older.z;
+    const length=Math.hypot(dx,dy,dz);
+    if(length>0.0001 && behind<=length) {
+      const t=behind/length;
+      return {...point(mix(newer.x,older.x,t),mix(newer.y,older.y,t),mix(newer.z,older.z,t)),dx,dy,dz};
+    }
+    behind-=length;newer=older;
+  }
+  return {...newer,dx:enemy.vx,dy:enemy.vy,dz:enemy.vz};
 }
 
 function spawnVSquad(index) {
-  const plan=vSquadPlans[index];
-  vSquad={index,plan,age:0,yaw:Math.PI,pitch:0,fireTimer:CONFIG.vSquad.shotInterval};
+  const plan=vSquadPlans[index],guide=vSquadAnchor(plan,0),next=vSquadAnchor(plan,0.01);
+  const vx=(next.x-guide.x)/0.01,vy=(next.y-guide.y)/0.01,yaw=Math.atan2(-vx,vy);
+  vSquad={index,plan,age:0,guide,fireTimer:CONFIG.vSquad.shotInterval};
   const halfWidth=(CONFIG.columns-1)*CONFIG.slotGapX/4,ranks=Math.floor(CONFIG.vSquad.count/2);
   enemies=Array.from({length:CONFIG.vSquad.count},(_,id)=>{
     const rank=id===0?0:Math.ceil(id/2),side=id%2?-1:1,layer=id%CONFIG.altitudeLayers.length;
-    const role={...CONFIG.altitudeLayers[layer],health:1};
-    const enemy={role,layer,health:1,state:'v-squad',angle:Math.PI,pitch:0,hit:0,
-      vAcross:side*rank*halfWidth/ranks,vBehind:rank*CONFIG.vSquad.wingDepth};
-    setPosition(enemy,vSquadMember(enemy,{p:vSquadAnchor(plan,0),yaw:vSquad.yaw,pitch:0}));
-    return enemy;
+    const role={...CONFIG.altitudeLayers[layer],health:1},across=side*rank*halfWidth/ranks,behind=rank*CONFIG.vSquad.wingDepth;
+    const enemy={role,layer,health:1,state:'v-squad',angle:yaw,pitch:0,hit:0,flightRoll:0,
+      vRank:rank,vSide:side,vAcross:across,vBehind:behind,vx,vy,vz:0,vSeed:id*1.71};
+    setPosition(enemy,point(guide.x+Math.cos(yaw)*across+Math.sin(yaw)*behind,
+      guide.y+Math.sin(yaw)*across-Math.cos(yaw)*behind,guide.z));
+    seedVSquadTrace(enemy);return enemy;
   });
   updateHud();
 }
 
+function steerVSquadBird(enemy,target,feed,dt,leader) {
+  const rules=CONFIG.vSquad;
+  let vx=feed.vx+(target.x-enemy.x)*rules.followResponse,
+    vy=feed.vy+(target.y-enemy.y)*rules.followResponse,
+    vz=feed.vz+(target.z-enemy.z)*rules.followResponse;
+  // Nearby flock-mates take precedence over exact wake positioning.
+  for(const other of enemies) {
+    if(other===enemy||other.health<=0)continue;
+    const dx=enemy.x-other.x,dy=enemy.y-other.y,dz=enemy.z-other.z,d=Math.hypot(dx,dy,dz);
+    if(d>0.001&&d<rules.separation) {
+      const push=(rules.separation-d)*12/d;vx+=dx*push;vy+=dy*push;vz+=dz*push;
+    }
+    // Anticipate a crossing while there is still room to bank around it.
+    const rvx=enemy.vx-other.vx,rvy=enemy.vy-other.vy,rvz=enemy.vz-other.vz;
+    const vv=rvx*rvx+rvy*rvy+rvz*rvz;
+    const time=clamp(-(dx*rvx+dy*rvy+dz*rvz)/(vv||1),0,0.65);
+    const px=dx+rvx*time,py=dy+rvy*time,pz=dz+rvz*time,closest=Math.hypot(px,py,pz);
+    if(d<140&&closest<36&&time>0) {
+      let ax=px,ay=py,h=Math.hypot(ax,ay);
+      if(h<1){ax=-rvy;ay=rvx;h=Math.hypot(ax,ay)||1;}
+      const push=(36-closest)*14*(1-time/0.85);
+      vx+=ax/h*push;vy+=ay/h*push;
+    }
+  }
+  // Once the climb has finished, settle on the shared combat plane.
+  if(vSquad.age>rules.entryDuration+rules.joinDuration+1 && Math.abs(enemy.z)<8) {
+    target.z=0;vz=-enemy.z*rules.followResponse;
+  }
+  // Start braking before a screen edge, rather than clamping a bird's position.
+  vx=clamp(vx,-Math.sqrt(2*rules.acceleration*Math.max(0,enemy.x-50)),
+    Math.sqrt(2*rules.acceleration*Math.max(0,W-50-enemy.x)));
+  if(enemy.x<85)vx=Math.max(vx,(85-enemy.x)*3);
+  if(enemy.x>W-85)vx=Math.min(vx,(W-85-enemy.x)*3);
+  const limit=leader?Math.min(ENEMY_FAST_SPEED,rules.leaderMaxSpeed):Math.min(ENEMY_FAST_SPEED,rules.followerMaxSpeed);
+  let speed=Math.hypot(vx,vy,vz);
+  if(speed>limit){vx*=limit/speed;vy*=limit/speed;vz*=limit/speed;}
+  const dx=vx-enemy.vx,dy=vy-enemy.vy,dz=vz-enemy.vz;
+  const ratio=Math.min(1,rules.acceleration*dt/(Math.hypot(dx,dy,dz)||1));
+  enemy.vx+=dx*ratio;enemy.vy+=dy*ratio;enemy.vz+=dz*ratio;
+  enemy.x+=enemy.vx*dt;enemy.y+=enemy.vy*dt;enemy.z+=enemy.vz*dt;
+  if(target.z===0&&Math.abs(enemy.z)<0.1&&Math.abs(enemy.vz)<0.5){enemy.z=0;enemy.vz=0;}
+  const desired=Math.atan2(-enemy.vx,enemy.vy);
+  const delta=Math.atan2(Math.sin(desired-enemy.angle),Math.cos(desired-enemy.angle));
+  enemy.angle+=delta*(1-Math.exp(-12*dt));
+  enemy.pitch=mix(enemy.pitch,Math.atan2(enemy.vz,Math.hypot(enemy.vx,enemy.vy)),1-Math.exp(-8*dt));
+  enemy.flightRoll=mix(enemy.flightRoll,clamp(-delta*2,-0.32,0.32),1-Math.exp(-6*dt));
+  enemy.hit=Math.max(0,enemy.hit-dt);recordVSquadTrace(enemy);
+}
+
 function updateVSquad(dt) {
-  const group=vSquad;
-  let fraction=1,pose,positions,age;
-  for(let attempt=0;attempt<12;attempt++) {
-    age=group.age+dt*difficulty()*fraction;
-    pose=vSquadPose(group,age,dt*fraction);
-    positions=enemies.map(enemy=>vSquadMember(enemy,pose));
-    const distance=Math.max(0,...positions.map((p,i)=>Math.hypot(p.x-enemies[i].x,p.y-enemies[i].y,p.z-enemies[i].z)));
-    if(distance<=ENEMY_FAST_SPEED*dt+1e-6) break;
-    fraction*=ENEMY_FAST_SPEED*dt/distance*0.99;
+  const group=vSquad,rules=CONFIG.vSquad;
+  const pace=group.age<rules.entryDuration?Math.min(difficulty(),1.25):1;
+  let age=group.age+dt*pace,guide=vSquadAnchor(group.plan,age);
+  const ahead1=vSquadAnchor(group.plan,group.age+0.02),ahead2=vSquadAnchor(group.plan,group.age+0.04);
+  const ax=ahead1.x-group.guide.x,ay=ahead1.y-group.guide.y,bx=ahead2.x-ahead1.x,by=ahead2.y-ahead1.y;
+  const tangentTurn=Math.abs(Math.atan2(ax*by-ay*bx,ax*bx+ay*by));
+  const curvature=tangentTurn/Math.max(Math.hypot(ax,ay),0.01);
+  const comfortableSpeed=Math.min(rules.leaderMaxSpeed,Math.sqrt(rules.acceleration*0.42/Math.max(curvature,0.0001)));
+  const distance=Math.hypot(guide.x-group.guide.x,guide.y-group.guide.y,guide.z-group.guide.z);
+  if(distance>comfortableSpeed*dt) {
+    age=group.age+(age-group.age)*comfortableSpeed*dt/distance*0.995;
+    guide=vSquadAnchor(group.plan,age);
   }
-  group.age=age;group.yaw=pose.yaw;group.pitch=pose.pitch;
-  for(let i=0;i<enemies.length;i++) {
-    const enemy=enemies[i];setPosition(enemy,positions[i]);
-    enemy.angle=pose.yaw;enemy.pitch=pose.pitch;enemy.hit=Math.max(0,enemy.hit-dt);
+  const feed={vx:(guide.x-group.guide.x)/dt,vy:(guide.y-group.guide.y)/dt,vz:(guide.z-group.guide.z)/dt};
+  group.age=age;group.guide=guide;
+  const ordered=enemies.filter(e=>e.health>0).sort((a,b)=>a.vRank-b.vRank),leader=ordered[0];
+  const gap=(CONFIG.columns-1)*CONFIG.slotGapX/4/Math.floor(rules.count/2);
+  for(const enemy of ordered) {
+    if(enemy===leader){steerVSquadBird(enemy,guide,feed,dt,true);continue;}
+    const ahead=ordered.filter(other=>other.vSide===enemy.vSide&&other.vRank<enemy.vRank).at(-1)||leader;
+    const wake=sampleVSquadTrace(ahead,rules.wingDepth),length=Math.hypot(wake.dx,wake.dy)||1;
+    const localSide=enemy.vSide*(gap+Math.sin(group.age*0.8+enemy.vSeed)*0.8);
+    const nearby=point(wake.x+wake.dy/length*localSide,wake.y-wake.dx/length*localSide,wake.z);
+    // A weak reference to the lead bird prevents error building up along a wing.
+    const rank=Math.max(1,enemy.vRank-leader.vRank),lag=rank*rules.wingDepth;
+    const reference=sampleVSquadTrace(leader,lag),h=Math.hypot(reference.dx,reference.dy)||1;
+    const oldYaw=Math.atan2(-reference.dx,reference.dy);
+    const delta=Math.atan2(Math.sin(leader.angle-oldYaw),Math.cos(leader.angle-oldYaw));
+    const curvature=delta/Math.max(lag,1);
+    let side=enemy.vSide*rank*gap;
+    if(side*curvature<0)side=Math.sign(side)*Math.min(Math.abs(side),0.55/Math.max(Math.abs(curvature),0.001));
+    const referenceTarget=point(reference.x+reference.dy/h*side,reference.y-reference.dx/h*side,reference.z);
+    const target=point(mix(nearby.x,referenceTarget.x,0.65),mix(nearby.y,referenceTarget.y,0.65),mix(nearby.z,referenceTarget.z,0.65));
+    const wakeLength=Math.hypot(reference.dx,reference.dy,reference.dz)||1;
+    const wakeSpeed=Math.hypot(leader.vx,leader.vy,leader.vz);
+    steerVSquadBird(enemy,target,{vx:reference.dx/wakeLength*wakeSpeed,vy:reference.dy/wakeLength*wakeSpeed,
+      vz:reference.dz/wakeLength*wakeSpeed},dt,false);
   }
-  if(group.age<CONFIG.vSquad.entryDuration||!enemies.length) return;
+  if(group.age<rules.entryDuration||!ordered.length) return;
   group.fireTimer-=dt;
   if(group.fireTimer<=0) {
-    enemyFire(enemies[Math.floor(Math.random()*enemies.length)]);
-    group.fireTimer=CONFIG.vSquad.shotInterval;
+    const ready=ordered.filter(e=>Math.abs(e.z-ship.z)<CONFIG.enemyShotAltitudeTolerance);
+    if(ready.length)enemyFire(ready[Math.floor(Math.random()*ready.length)]);
+    group.fireTimer=rules.shotInterval;
   }
 }
 
